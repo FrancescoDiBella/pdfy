@@ -81,9 +81,10 @@ export default defineConfig({
       output: {
         codeSplitting: {
           groups: [
-            { name: 'vendor-pdfjs', test: /node_modules\/(pdfjs-dist|react-pdf)\// },
-            { name: 'vendor-pdflib', test: /node_modules\/pdf-lib\// },
-            { name: 'vendor-mui', test: /node_modules\/(@mui|@emotion)\// },
+            { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 20 },
+            { name: 'vendor-pdfjs', test: /node_modules[\\/](pdfjs-dist|react-pdf)[\\/]/, priority: 10 },
+            { name: 'vendor-pdflib', test: /node_modules[\\/]pdf-lib[\\/]/, priority: 10 },
+            { name: 'vendor-mui', test: /node_modules[\\/](@mui|@emotion|clsx)[\\/]/, priority: 15 },
           ],
         },
       },
