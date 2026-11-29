@@ -64,11 +64,13 @@ test('global drag-and-drop opens PDFs in active tool, appends to Merge, protects
   await dispatchDropFromSavedDT(page);
   await expect(page.getByRole('dialog', { name: 'Replace the Read document?' })).toBeVisible();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Replace the Read document?' })).toBeHidden();
   await expect(page.getByText('dropped-read.pdf', { exact: true })).toBeVisible();
 
   await dispatchDragEnter(page, [await pdfFile('second-read.pdf', 1)]);
   await dispatchDropFromSavedDT(page);
   await page.getByRole('button', { name: 'Replace document', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Replace the Read document?' })).toBeHidden();
   await expect(page.getByText('second-read.pdf', { exact: true })).toBeVisible();
 
   // Dropping multiple PDFs in Merge appends directly to queue
@@ -111,10 +113,12 @@ test('cross-tool handoffs connect Read, Compress, Organize, Forms, and Edit with
   await organizeTool.getByRole('button', { name: 'Compress…', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Replace the Compress document?' })).toBeVisible();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Replace the Compress document?' })).toBeHidden();
   await expect(organizeTool.getByRole('button', { name: 'Compress…', exact: true })).toBeFocused();
 
   await organizeTool.getByRole('button', { name: 'Compress…', exact: true }).click();
   await page.getByRole('button', { name: 'Replace document', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Replace the Compress document?' })).toBeHidden();
   await expect(compressTool.getByRole('heading', { name: 'organized_compressed_chain-source.pdf', exact: true })).toBeVisible();
 
   // Back to Organize -> Edit, then check Document actions menu includes Organize pages… & Compress PDF…
