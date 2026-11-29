@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import {
   Alert,
@@ -126,18 +126,136 @@ async function createSampleImageFile(): Promise<File> {
   return new File([blob], 'Sample_Receipt_Scan.png', { type: 'image/png' });
 }
 
+function isSupportedImageFile(file: File): boolean {
+  const lower = file.name.toLowerCase();
+  return (
+    file.type === 'image/png'
+    || file.type === 'image/jpeg'
+    || file.type === 'image/webp'
+    || lower.endsWith('.png')
+    || lower.endsWith('.jpg')
+    || lower.endsWith('.jpeg')
+    || lower.endsWith('.webp')
+  );
+}
+
+function isSupportedPdfFile(file: File): boolean {
+  return file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+}
+
 export default function PDFConverter({
   initialFile,
   active = true,
   onOpenInPrint,
   onOpenInEditor,
+  onRegisterDropHandler,
+  onDropNotice,
 }: {
   initialFile?: File | null;
   active?: boolean;
   onOpenInPrint?: (file: File) => void;
   onOpenInEditor?: (file: File) => void;
+  onRegisterDropHandler?: (handler: ((files: File[]) => void) | null) => void;
+  onDropNotice?: (notice: { severity: 'error' | 'warning' | 'info'; message: string }) => void;
 }) {
   const [tab, setTab] = useState<'images-to-pdf' | 'pdf-to-images' | 'pdf-to-tables'>(initialFile ? 'pdf-to-images' : 'images-to-pdf');
+  const tabRef = useRef(tab);
+  const onDropNoticeRef = useRef(onDropNotice);
+  const imagesDropRef = useRef<((files: File[]) => boolean) | null>(null);
+  const pdfToImagesDropRef = useRef<((file: File) => boolean) | null>(null);
+  const pdfToTablesDropRef = useRef<((file: File) => boolean) | null>(null);
+
+  useEffect(() => {
+    tabRef.current = tab;
+    onDropNoticeRef.current = onDropNotice;
+  });
+
+  const registerImagesDrop = useCallback((handler: ((files: File[]) => boolean) | null) => {
+    imagesDropRef.current = handler;
+  }, []);
+
+  const registerPdfToImagesDrop = useCallback((handler: ((file: File) => boolean) | null) => {
+    pdfToImagesDropRef.current = handler;
+  }, []);
+
+  const registerPdfToTablesDrop = useCallback((handler: ((file: File) => boolean) | null) => {
+    pdfToTablesDropRef.current = handler;
+  }, []);
+
+  useEffect(() => {
+    if (!onRegisterDropHandler) return;
+    onRegisterDropHandler((files: File[]) => {
+      const imageFiles = files.filter(isSupportedImageFile);
+      const pdfFiles = files.filter(isSupportedPdfFile);
+
+      if (imageFiles.length > 0 && (pdfFiles.length === 0 || tabRef.current === 'images-to-pdf')) {
+        const accepted = imagesDropRef.current?.(pdfFiles.length > 0 ? imageFiles : files);
+        if (accepted === false) {
+          onDropNoticeRef.current?.({ severity: 'warning', message: 'Wait for the current image task to finish before dropping more files.' });
+          return;
+        }
+        setTab('images-to-pdf');
+        if (pdfFiles.length > 0) {
+          onDropNoticeRef.current?.({
+            severity: 'info',
+            message: `Queued images in Images to PDF; skipped ${pdfFiles.length} PDF ${pdfFiles.length === 1 ? 'file' : 'files'}.`,
+          });
+        }
+        return;
+      }
+
+      if (pdfFiles.length > 0) {
+        const targetPdf = pdfFiles[0];
+        const skippedCount = files.length - 1;
+        const notifySkippedIfNeeded = () => {
+          if (skippedCount > 0) {
+            onDropNoticeRef.current?.({
+              severity: 'info',
+              message: `Opened “${targetPdf.name}”; skipped ${skippedCount} extra ${skippedCount === 1 ? 'file' : 'files'}.`,
+            });
+          }
+        };
+
+        if (tabRef.current === 'pdf-to-tables') {
+          const accepted = pdfToTablesDropRef.current?.(targetPdf);
+          if (accepted === false) {
+            onDropNoticeRef.current?.({ severity: 'warning', message: 'Wait for the current PDF to finish loading before dropping another.' });
+            return;
+          }
+          notifySkippedIfNeeded();
+          return;
+        }
+
+        if (tabRef.current === 'images-to-pdf') {
+          void preparePdfForExport(targetPdf)
+            .then(() => {
+              const accepted = pdfToImagesDropRef.current?.(targetPdf);
+              if (accepted === false) {
+                onDropNoticeRef.current?.({ severity: 'warning', message: 'Wait for the current PDF export to finish before dropping another PDF.' });
+                return;
+              }
+              setTab('pdf-to-images');
+              notifySkippedIfNeeded();
+            })
+            .catch(() => {
+              onDropNoticeRef.current?.({
+                severity: 'error',
+                message: `Could not open “${targetPdf.name}”. Choose a valid, unprotected PDF with at least one page.`,
+              });
+            });
+          return;
+        }
+
+        const accepted = pdfToImagesDropRef.current?.(targetPdf);
+        if (accepted === false) {
+          onDropNoticeRef.current?.({ severity: 'warning', message: 'Wait for the current PDF export to finish before dropping another PDF.' });
+          return;
+        }
+        notifySkippedIfNeeded();
+      }
+    });
+    return () => onRegisterDropHandler(null);
+  }, [onRegisterDropHandler]);
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
@@ -156,13 +274,13 @@ export default function PDFConverter({
       </Paper>
 
       <Box hidden={tab !== 'images-to-pdf'} sx={{ minWidth: 0 }}>
-        <ImagesToPDFTab onOpenInPrint={onOpenInPrint} onOpenInEditor={onOpenInEditor} />
+        <ImagesToPDFTab onOpenInPrint={onOpenInPrint} onOpenInEditor={onOpenInEditor} onRegisterDrop={registerImagesDrop} />
       </Box>
       <Box hidden={tab !== 'pdf-to-images'} sx={{ minWidth: 0 }}>
-        <PDFToImagesTab initialFile={initialFile} active={active && tab === 'pdf-to-images'} />
+        <PDFToImagesTab initialFile={initialFile} active={active && tab === 'pdf-to-images'} onRegisterDrop={registerPdfToImagesDrop} />
       </Box>
       <Box hidden={tab !== 'pdf-to-tables'} sx={{ minWidth: 0 }}>
-        <PDFTableExtractorTab initialFile={initialFile} active={active && tab === 'pdf-to-tables'} />
+        <PDFTableExtractorTab initialFile={initialFile} active={active && tab === 'pdf-to-tables'} onRegisterDrop={registerPdfToTablesDrop} />
       </Box>
     </Box>
   );
@@ -171,9 +289,11 @@ export default function PDFConverter({
 function ImagesToPDFTab({
   onOpenInPrint,
   onOpenInEditor,
+  onRegisterDrop,
 }: {
   onOpenInPrint?: (file: File) => void;
   onOpenInEditor?: (file: File) => void;
+  onRegisterDrop?: (handler: ((files: File[]) => boolean) | null) => void;
 }) {
   const [items, setItems] = useState<LoadedImageSource[]>([]);
   const [outputName, setOutputName] = useState('Converted_Images');
@@ -187,7 +307,7 @@ function ImagesToPDFTab({
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
-  const [feedback, setFeedback] = useState<{ severity: 'success' | 'error' | 'info'; message: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ severity: 'success' | 'warning' | 'error' | 'info'; message: string } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const printButtonRef = useRef<HTMLButtonElement>(null);
@@ -229,7 +349,12 @@ function ImagesToPDFTab({
       accepted.forEach(item => urlsRef.current.add(item.previewUrl));
       setItems(prev => [...prev, ...accepted]);
 
-      if (rejected.length) {
+      if (rejected.length && accepted.length) {
+        setFeedback({
+          severity: 'warning',
+          message: `Added ${accepted.length} ${accepted.length === 1 ? 'image' : 'images'}; skipped unsupported or unreadable file(s): ${rejected.join(', ')}.`,
+        });
+      } else if (rejected.length) {
         setFeedback({
           severity: 'error',
           message: `Skipped unsupported or unreadable image(s): ${rejected.join(', ')}. Use PNG, JPEG, or WebP images.`,
@@ -246,6 +371,23 @@ function ImagesToPDFTab({
       setIsAdding(false);
     }
   };
+
+  const addImagesRef = useRef(addImages);
+  const isBusyRef = useRef(isBusy);
+  useEffect(() => {
+    addImagesRef.current = addImages;
+    isBusyRef.current = isBusy;
+  });
+
+  useEffect(() => {
+    if (!onRegisterDrop) return;
+    onRegisterDrop((files: File[]) => {
+      if (isBusyRef.current) return false;
+      void addImagesRef.current(async () => files);
+      return true;
+    });
+    return () => onRegisterDrop(null);
+  }, [onRegisterDrop]);
 
   const moveItem = (sourceId: string, targetId: string) => {
     if (isBusy) return;
@@ -343,11 +485,12 @@ function ImagesToPDFTab({
   };
 
   const handleDrop = (event: DragEvent<HTMLElement>, targetId: string) => {
+    if (!event.dataTransfer.types.includes(IMAGE_DRAG_TYPE)) return;
     event.preventDefault();
-    const sourceId = draggedId || event.dataTransfer.getData(IMAGE_DRAG_TYPE);
+    const sourceId = event.dataTransfer.getData(IMAGE_DRAG_TYPE);
     setDraggedId(null);
     setDropTargetId(null);
-    if (sourceId) moveItem(sourceId, targetId);
+    if (sourceId && sourceId === draggedId) moveItem(sourceId, targetId);
   };
 
   return (
@@ -426,6 +569,7 @@ function ImagesToPDFTab({
                   draggable={!isBusy}
                   onDragStart={event => handleDragStart(event, item.id)}
                   onDragOver={event => {
+                    if (!event.dataTransfer.types.includes(IMAGE_DRAG_TYPE)) return;
                     event.preventDefault();
                     setDropTargetId(item.id);
                   }}
@@ -637,10 +781,35 @@ function ImagesToPDFTab({
   );
 }
 
-function PDFToImagesTab({ initialFile, active }: { initialFile?: File | null; active: boolean }) {
+function PDFToImagesTab({
+  initialFile,
+  active,
+  onRegisterDrop,
+}: {
+  initialFile?: File | null;
+  active: boolean;
+  onRegisterDrop?: (handler: ((file: File) => boolean) | null) => void;
+}) {
   const replacement = usePDFSession(preparePdfForExport, initialFile);
   const [exportingSessionId, setExportingSessionId] = useState<number | null>(null);
   const isExporting = exportingSessionId !== null && exportingSessionId === replacement.session?.id;
+  const openRef = useRef(replacement.open);
+  const busyRef = useRef(replacement.isReading || isExporting);
+
+  useEffect(() => {
+    openRef.current = replacement.open;
+    busyRef.current = replacement.isReading || isExporting;
+  });
+
+  useEffect(() => {
+    if (!onRegisterDrop) return;
+    onRegisterDrop((file: File) => {
+      if (busyRef.current) return false;
+      void openRef.current(async () => file);
+      return true;
+    });
+    return () => onRegisterDrop(null);
+  }, [onRegisterDrop]);
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
@@ -694,7 +863,7 @@ function PDFToImagesWorkspace({
   const [progressText, setProgressText] = useState<string | null>(null);
   const [statusAnnouncement, setStatusAnnouncement] = useState('');
   const [rendered, setRendered] = useState<RenderedPDFImage[]>([]);
-  const [feedback, setFeedback] = useState<{ severity: 'success' | 'error' | 'info'; message: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ severity: 'success' | 'warning' | 'error' | 'info'; message: string } | null>(null);
 
   const mountedRef = useRef(true);
   const urlsRef = useRef<Set<string>>(new Set());
