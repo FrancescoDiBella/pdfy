@@ -4,6 +4,8 @@ import {
   buildPageSpreads,
   computePageRenderWidth,
   computeScrollProgress,
+  findMostVisiblePage,
+  parsePageJumpInput,
 } from '../src/utils/pdfReaderLayout.ts';
 
 test('buildPageSpreads pairs facing pages with solo cover and handles single-page and edge counts', () => {
@@ -30,4 +32,42 @@ test('computeScrollProgress clamps scroll ratios between 0 and 1 safely', () => 
   assert.equal(computeScrollProgress(1000, 1500, 500), 1);
   assert.equal(computeScrollProgress(1400, 1500, 500), 1);
   assert.equal(computeScrollProgress(-40, 1500, 500), 0);
+});
+
+test('findMostVisiblePage selects the page with greatest viewport overlap and breaks ties cleanly', () => {
+  const pages = [
+    { pageNumber: 1, top: 0, bottom: 500 },
+    { pageNumber: 2, top: 520, bottom: 1020 },
+    { pageNumber: 3, top: 1040, bottom: 1540 },
+  ];
+  assert.equal(findMostVisiblePage([], 0, 500, 2), 2);
+  assert.equal(findMostVisiblePage(pages, 0, 500), 1);
+  assert.equal(findMostVisiblePage(pages, 300, 500), 2); // 200px of p1 vs 280px of p2
+  assert.equal(findMostVisiblePage(pages, 900, 500), 3); // 120px of p2 vs 360px of p3
+
+  // Spread tie-breaking picks smaller pageNumber
+  const spreadPages = [
+    { pageNumber: 2, top: 10, bottom: 510 },
+    { pageNumber: 3, top: 10, bottom: 510 },
+  ];
+  assert.equal(findMostVisiblePage(spreadPages, 0, 500), 2);
+
+  // Gap fallback picks closest page to viewport center
+  const gappedPages = [
+    { pageNumber: 1, top: 0, bottom: 100 },
+    { pageNumber: 2, top: 500, bottom: 600 },
+  ];
+  assert.equal(findMostVisiblePage(gappedPages, 340, 40), 2);
+});
+
+test('parsePageJumpInput validates numeric strings and clamps to document bounds', () => {
+  assert.equal(parsePageJumpInput('2', 5), 2);
+  assert.equal(parsePageJumpInput('  4 ', 5), 4);
+  assert.equal(parsePageJumpInput('0', 5), 1);
+  assert.equal(parsePageJumpInput('-3', 5), 1);
+  assert.equal(parsePageJumpInput('99', 5), 5);
+  assert.equal(parsePageJumpInput('', 5), null);
+  assert.equal(parsePageJumpInput('   ', 5), null);
+  assert.equal(parsePageJumpInput('2a', 5), null);
+  assert.equal(parsePageJumpInput('1', 0), null);
 });

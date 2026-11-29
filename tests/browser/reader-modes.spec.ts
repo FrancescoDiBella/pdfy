@@ -109,3 +109,58 @@ for (const colorScheme of ['light', 'dark'] as const) {
     });
   }
 }
+
+test('Read tracks active page on scroll and supports Prev/Next and direct page jump controls', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await page.goto('/');
+  await dismissOfflineNotice(page);
+
+  await page.getByLabel('PDF to read').setInputFiles(await multiPagePDF(5));
+  const pagesRegion = page.getByRole('region', { name: 'PDF pages', exact: true });
+  await expect(pagesRegion.locator('.react-pdf__Page__canvas')).toHaveCount(5);
+
+  const prevBtn = page.getByRole('button', { name: 'Previous page', exact: true });
+  const nextBtn = page.getByRole('button', { name: 'Next page', exact: true });
+  const pageInput = page.getByRole('textbox', { name: 'Current page', exact: true });
+
+  await expect(prevBtn).toBeDisabled();
+  await expect(nextBtn).toBeEnabled();
+  await expect(pageInput).toHaveValue('1');
+
+  // Open thumbnails sidebar and verify aria-current tracks active page
+  await page.getByRole('button', { name: 'Page thumbnails', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Go to page 1', exact: true })).toHaveAttribute('aria-current', 'page');
+
+  // Scroll down inside the PDF pages region so page 3 is the most visible page
+  await pagesRegion.evaluate(el => {
+    const p3 = document.getElementById('viewer-page-3');
+    if (!p3) throw new Error('Page 3 missing');
+    const delta = p3.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    el.scrollTop += delta;
+  });
+  await expect(pageInput).toHaveValue('3');
+  await expect(page.getByRole('button', { name: 'Go to page 3', exact: true })).toHaveAttribute('aria-current', 'page');
+
+  // Next / Previous page buttons update active page
+  await nextBtn.click();
+  await expect(pageInput).toHaveValue('4');
+  await prevBtn.click();
+  await expect(pageInput).toHaveValue('3');
+
+  // Direct page jump with Enter and Escape revert
+  await pageInput.fill('5');
+  await pageInput.press('Enter');
+  await expect(pageInput).toHaveValue('5');
+  await expect(nextBtn).toBeDisabled();
+
+  await pageInput.fill('invalid');
+  await pageInput.press('Escape');
+  await expect(pageInput).toHaveValue('5');
+
+  await expectAccessible(page);
+
+  await page.setViewportSize({ width: 320, height: 740 });
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+  await expectAccessible(page);
+});
