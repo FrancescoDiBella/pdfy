@@ -83,7 +83,7 @@ export default function PDFTableExtractorTab({
 }: {
   initialFile?: File | null;
   active: boolean;
-  onRegisterDrop?: (handler: ((file: File) => void) | null) => void;
+  onRegisterDrop?: (handler: ((file: File) => boolean) | null) => void;
 }) {
   const replacement = usePDFSession(preparePdfForTables, initialFile);
   const openRef = useRef(replacement.open);
@@ -96,8 +96,9 @@ export default function PDFTableExtractorTab({
   useEffect(() => {
     if (!onRegisterDrop) return;
     onRegisterDrop((file: File) => {
-      if (readingRef.current) return;
+      if (readingRef.current) return false;
       void openRef.current(async () => file);
+      return true;
     });
     return () => onRegisterDrop(null);
   }, [onRegisterDrop]);
@@ -125,6 +126,7 @@ export default function PDFTableExtractorTab({
       />
       {replacement.session && (
         <Box component="fieldset" disabled={replacement.isReading || !!replacement.pending} sx={{ border: 0, m: 0, p: 0, minWidth: 0 }}>
+          <legend className="sr-only">PDF table extractor workspace</legend>
           <TableExtractorWorkspace key={replacement.session.id} session={replacement.session} />
         </Box>
       )}
@@ -166,7 +168,7 @@ function TableExtractorWorkspace({
       <Paper variant="outlined" sx={{ p: { xs: 2, sm: 2.5 }, display: 'flex', flexDirection: 'column', gap: 1.5, minWidth: 0 }}>
         <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', gap: 1 }}>
           <Typography variant="h2" sx={{ overflowWrap: 'anywhere' }}>{file.name}</Typography>
-          <Typography variant="body2" color="text.secondary" className="tabular-nums" data-testid="extracted-tables-summary">
+          <Typography variant="body2" color="text.secondary" role="status" className="tabular-nums" data-testid="extracted-tables-summary">
             {data.pageCount} {data.pageCount === 1 ? 'page' : 'pages'} · {tables.length} {tables.length === 1 ? 'table' : 'tables'} detected
           </Typography>
         </Box>

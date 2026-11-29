@@ -64,6 +64,10 @@ function hasDraggedFiles(event: DragEvent): boolean {
   return Array.from(event.dataTransfer?.types ?? []).includes('Files');
 }
 
+function isModalDialogOpen(): boolean {
+  return Boolean(document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]'));
+}
+
 const navItems = [
   { mode: 'view', group: 'Workspace', label: 'Read', title: 'Read PDF', description: 'View, search, and route any PDF.', icon: <DescriptionOutlined /> },
   { mode: 'edit', group: 'Workspace', label: 'Edit', title: 'Edit PDF', description: 'Annotate, edit text, draw, and sign.', icon: <EditOutlined /> },
@@ -147,7 +151,7 @@ export default function App() {
   const dragDepthRef = useRef(0);
   const mergeDropHandlerRef = useRef<((files: File[]) => void) | null>(null);
   const convertDropHandlerRef = useRef<((files: File[]) => void) | null>(null);
-  const pendingConvertDropRef = useRef<File[] | null>(null);
+  const pendingConvertDropsRef = useRef<File[][]>([]);
   const current = navItems.find(item => item.mode === viewMode)!;
 
   useEffect(() => {
@@ -176,16 +180,26 @@ export default function App() {
 
   const registerConvertDropHandler = useCallback((handler: ((files: File[]) => void) | null) => {
     convertDropHandlerRef.current = handler;
-    if (handler && pendingConvertDropRef.current) {
-      const queued = pendingConvertDropRef.current;
-      pendingConvertDropRef.current = null;
-      handler(queued);
+    if (handler && pendingConvertDropsRef.current.length > 0) {
+      queueMicrotask(() => {
+        if (!convertDropHandlerRef.current) return;
+        const queued = pendingConvertDropsRef.current.splice(0);
+        for (const batch of queued) {
+          convertDropHandlerRef.current(batch);
+        }
+      });
     }
   }, []);
 
+  useEffect(() => {
+    if (viewMode !== 'convert') {
+      pendingConvertDropsRef.current = [];
+    }
+  }, [viewMode]);
+
   const navigate = useCallback((mode: ViewMode) => {
     if (mode !== 'convert') {
-      pendingConvertDropRef.current = null;
+      pendingConvertDropsRef.current = [];
     }
     // Each tool owns a stable input snapshot. Navigation must not replace its work.
     setSessions(previous => previous[mode] ? previous : { ...previous, [mode]: { file: mode === 'split' ? null : sharedFile, version: 0 } });
@@ -228,6 +242,7 @@ export default function App() {
     const onDragEnter = (event: DragEvent) => {
       if (!hasDraggedFiles(event)) return;
       event.preventDefault();
+      if (isModalDialogOpen()) return;
       dragDepthRef.current += 1;
       setFileDragActive(true);
     };
@@ -235,6 +250,13 @@ export default function App() {
     const onDragOver = (event: DragEvent) => {
       if (!hasDraggedFiles(event)) return;
       event.preventDefault();
+      if (isModalDialogOpen()) {
+        if (event.dataTransfer) {
+          event.dataTransfer.dropEffect = 'none';
+        }
+        setFileDragActive(false);
+        return;
+      }
       if (event.dataTransfer) {
         event.dataTransfer.dropEffect = 'copy';
       }
@@ -259,6 +281,7 @@ export default function App() {
       event.preventDefault();
       dragDepthRef.current = 0;
       setFileDragActive(false);
+      if (isModalDialogOpen()) return;
       const droppedFiles = Array.from(event.dataTransfer?.files ?? []);
       if (!droppedFiles.length) return;
       const pdfFiles = droppedFiles.filter(isPdfCandidate);
@@ -272,7 +295,7 @@ export default function App() {
         if (convertDropHandlerRef.current) {
           convertDropHandlerRef.current(droppedFiles);
         } else {
-          pendingConvertDropRef.current = droppedFiles;
+          pendingConvertDropsRef.current.push(droppedFiles);
         }
         return;
       }
@@ -463,6 +486,7 @@ export default function App() {
 
   const replaceSession = () => {
     if (!handoff) return;
+    pendingConvertDropsRef.current = [];
     if (handoff.mode === 'view') {
       setSharedFile(handoff.file);
     }
@@ -778,6 +802,7 @@ export default function App() {
                     onOpenInPrint={file => openInTool('print', file)}
                     onOpenInEditor={file => openInTool('edit', file)}
                     onRegisterDropHandler={registerConvertDropHandler}
+                    onDropNotice={setDropNotice}
                   />
                 ) : item.mode === 'compress' ? (
                   <PDFCompressor initialFile={session.file} active={viewMode === 'compress'} onSessionChange={sessionHandlers.compress} onOpenInPrint={file => openInTool('print', file)} onOpenInOrganizer={file => openInTool('organize', file)} />

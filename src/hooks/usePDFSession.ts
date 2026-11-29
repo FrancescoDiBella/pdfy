@@ -39,9 +39,15 @@ export function usePDFSession<T>(prepare: (file: File) => Promise<T>, initialFil
   }, [prepare]);
 
   useEffect(() => {
+    if (!seed) return;
     const token = request.current;
-    if (seed) void read(seed, ++token.sequence);
-    return () => { token.sequence++; };
+    const seedId = ++token.sequence;
+    void read(seed, seedId);
+    return () => {
+      if (token.sequence === seedId) {
+        token.sequence++;
+      }
+    };
   }, [seed, read]);
 
   const open = (source: File | (() => Promise<File>)) => {

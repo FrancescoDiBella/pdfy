@@ -46,6 +46,8 @@ export default function PDFSessionControls({ tool, active, hasSession, busy, pen
       {error && <Alert severity="error" sx={{ overflowWrap: 'anywhere' }}>{error}</Alert>}
       <Dialog open={active && !!pendingName} onClose={onCancel} aria-labelledby={titleId} aria-describedby={descriptionId} disableRestoreFocus slotProps={{ transition: { onExited: () => {
         if (active) (confirmed.current ? openButton.current : trigger.current ?? openButton.current)?.focus();
+        trigger.current = null;
+        confirmed.current = false;
       } } }}>
         <DialogTitle id={titleId}>Replace the {tool} document?</DialogTitle>
         <DialogContent>
