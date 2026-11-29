@@ -201,6 +201,20 @@ test('getCachedBezelFilterMaps skips generation when unsupported and caches succ
     forcedColors: false,
     userAgent: 'Mozilla/5.0 AppleWebKit/537.36 Chrome/135.0.0.0 Safari/537.36',
   };
+
+  // Partial failure must not cache incomplete maps and must allow recovery.
+  let failOnce = true;
+  const partialResult = getCachedBezelFilterMaps(chromeEnv, (w, h) => {
+    if (failOnce) {
+      failOnce = false;
+      return '';
+    }
+    return fakeGenerator(w, h);
+  });
+  assert.equal(partialResult, null);
+  assert.equal(getCachedBezelFilterMapsIfReady(chromeEnv), null);
+
+  generatorCalls = 0;
   const first = getCachedBezelFilterMaps(chromeEnv, fakeGenerator);
   assert.ok(first);
   assert.equal(first.length, LIQUID_GLASS_PRESETS.length);
@@ -209,7 +223,17 @@ test('getCachedBezelFilterMaps skips generation when unsupported and caches succ
   const second = getCachedBezelFilterMaps(chromeEnv, fakeGenerator);
   assert.equal(second, first);
   assert.equal(generatorCalls, LIQUID_GLASS_PRESETS.length);
-  assert.equal(getCachedBezelFilterMapsIfReady(), first);
+  assert.equal(getCachedBezelFilterMapsIfReady(chromeEnv), first);
+
+  // Capability flip disables lookup without throwing away cached maps when toggled back.
+  assert.equal(getCachedBezelFilterMaps({ ...chromeEnv, forcedColors: true }, fakeGenerator), null);
+  assert.equal(getCachedBezelFilterMapsIfReady({ ...chromeEnv, forcedColors: true }), null);
+  assert.equal(getCachedBezelFilterMapsIfReady(chromeEnv), first);
 
   resetBezelFilterMapCacheForTesting();
+});
+
+test('computeBezelDisplacementField guards non-finite inputs cleanly', () => {
+  const nanField = computeBezelDisplacementField(Number.NaN, Number.POSITIVE_INFINITY, Number.NaN, Number.NaN, Number.NaN);
+  assert.deepEqual([...nanField], [128, 128, 128, 255]);
 });

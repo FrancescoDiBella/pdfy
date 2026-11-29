@@ -102,12 +102,17 @@ export function computeBezelDisplacementField(
   bezel: number,
   ior = 1.5,
 ): Uint8ClampedArray {
-  const width = Math.max(1, Math.floor(w));
-  const height = Math.max(1, Math.floor(h));
+  const safeW = Number.isFinite(w) ? w : 1;
+  const safeH = Number.isFinite(h) ? h : 1;
+  const safeR = Number.isFinite(r) ? r : 0;
+  const safeBezel = Number.isFinite(bezel) ? bezel : 0;
+  const safeIor = Number.isFinite(ior) ? ior : 1.5;
+  const width = Math.max(1, Math.floor(safeW));
+  const height = Math.max(1, Math.floor(safeH));
   const pixelCount = width * height;
-  const radius = Math.max(0, Math.min(r, width / 2, height / 2));
-  const bezelWidth = Math.max(0, bezel);
-  const refractiveIndex = Math.max(1.01, ior);
+  const radius = Math.max(0, Math.min(safeR, width / 2, height / 2));
+  const bezelWidth = Math.max(0, safeBezel);
+  const refractiveIndex = Math.max(1.01, safeIor);
   const data = new Uint8ClampedArray(pixelCount * 4);
   new Uint32Array(data.buffer).fill(NEUTRAL_RGBA_U32);
 
@@ -210,8 +215,8 @@ export function generateBezelMapDataUrl(
   ior = 1.5,
 ): string {
   if (typeof document === 'undefined') return '';
-  const width = Math.max(1, Math.floor(w));
-  const height = Math.max(1, Math.floor(h));
+  const width = Math.max(1, Math.floor(Number.isFinite(w) ? w : 1));
+  const height = Math.max(1, Math.floor(Number.isFinite(h) ? h : 1));
   try {
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -231,9 +236,13 @@ export function generateBezelMapDataUrl(
 let cachedFilterMaps: RenderedPreset[] | null = null;
 
 /**
- * Returns the cached Liquid Glass preset displacement maps if already generated.
+ * Returns the cached Liquid Glass preset displacement maps if already generated
+ * and supported on the current runtime.
  */
-export function getCachedBezelFilterMapsIfReady(): RenderedPreset[] | null {
+export function getCachedBezelFilterMapsIfReady(env?: SvgBackdropEnv): RenderedPreset[] | null {
+  if (!detectSvgBackdropSupport(env)) {
+    return null;
+  }
   return cachedFilterMaps;
 }
 

@@ -9,16 +9,16 @@ import {
 } from '../utils/liquidGlass';
 
 export default function LiquidGlassFilters() {
-  const [filterMaps, setFilterMaps] = useState<RenderedPreset[]>(() => {
-    if (!detectSvgBackdropSupport()) return [];
-    return getCachedBezelFilterMapsIfReady() ?? [];
-  });
+  const [filterMaps, setFilterMaps] = useState<RenderedPreset[]>(() => getCachedBezelFilterMapsIfReady() ?? []);
+
+  useEffect(() => bindLiquidGlassPointerSheen(document), []);
 
   useEffect(() => {
     const root = document.documentElement;
     let cancelled = false;
     let idleId: number | null = null;
     let rafId: number | null = null;
+    const hasAllMaps = filterMaps.length === LIQUID_GLASS_PRESETS.length && filterMaps.every(entry => Boolean(entry.href));
 
     const cancelScheduledGeneration = () => {
       if (idleId !== null && typeof window.cancelIdleCallback === 'function') {
@@ -32,7 +32,7 @@ export default function LiquidGlassFilters() {
     };
 
     const scheduleMapGeneration = () => {
-      if (cancelled || filterMaps.length === LIQUID_GLASS_PRESETS.length) return;
+      if (cancelled || hasAllMaps || idleId !== null || rafId !== null) return;
       const runGeneration = () => {
         idleId = null;
         rafId = null;
@@ -52,13 +52,14 @@ export default function LiquidGlassFilters() {
 
     const syncRefractAttribute = () => {
       const supported = detectSvgBackdropSupport();
-      const hasAllMaps = filterMaps.length === LIQUID_GLASS_PRESETS.length && filterMaps.every(entry => Boolean(entry.href));
       if (supported && hasAllMaps) {
         root.dataset.lgRefract = '1';
       } else {
         delete root.dataset.lgRefract;
         if (supported && !hasAllMaps) {
           scheduleMapGeneration();
+        } else {
+          cancelScheduledGeneration();
         }
       }
     };
@@ -70,14 +71,11 @@ export default function LiquidGlassFilters() {
     reducedTransparencyQuery?.addEventListener?.('change', syncRefractAttribute);
     forcedColorsQuery?.addEventListener?.('change', syncRefractAttribute);
 
-    const unbindPointerSheen = bindLiquidGlassPointerSheen(document);
-
     return () => {
       cancelled = true;
       cancelScheduledGeneration();
       reducedTransparencyQuery?.removeEventListener?.('change', syncRefractAttribute);
       forcedColorsQuery?.removeEventListener?.('change', syncRefractAttribute);
-      unbindPointerSheen();
       delete root.dataset.lgRefract;
     };
   }, [filterMaps]);
