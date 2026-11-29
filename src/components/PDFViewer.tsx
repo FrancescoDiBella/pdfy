@@ -140,7 +140,11 @@ export default function PDFViewer({
   const activeDocIdRef = useRef(0);
   const activePageRef = useRef(activePage);
   const suppressScrollSyncRef = useRef(false);
+  const scrollSyncTokenRef = useRef(0);
+  const scrollUnblockRafsRef = useRef<[number, number]>([0, 0]);
   const skipBlurCommitRef = useRef(false);
+  const prevPageButtonRef = useRef<HTMLButtonElement>(null);
+  const nextPageButtonRef = useRef<HTMLButtonElement>(null);
   const displayedPageInput = isEditingPage ? pageInput : String(activePage);
 
   useEffect(() => {
@@ -213,16 +217,17 @@ export default function PDFViewer({
 
   useEffect(() => {
     const container = viewport.current;
-    if (!container || !file || numPages <= 0) return;
+    if (!active || !container || !file || numPages <= 0) return;
 
     let rafId = 0;
     const syncActivePage = () => {
       rafId = 0;
       if (suppressScrollSyncRef.current) return;
       const containerRect = container.getBoundingClientRect();
+      if (containerRect.width === 0 && containerRect.height === 0) return;
       const pages: PageVerticalBounds[] = [];
       for (let pageNumber = 1; pageNumber <= numPages; pageNumber++) {
-        const el = document.getElementById(`viewer-page-${pageNumber}`);
+        const el = container.querySelector<HTMLElement>(`[id="viewer-page-${pageNumber}"]`);
         if (!el) continue;
         const rect = el.getBoundingClientRect();
         pages.push({
@@ -248,14 +253,32 @@ export default function PDFViewer({
       rafId = window.requestAnimationFrame(syncActivePage);
     };
 
+    const releaseSuppressionOnUserScroll = () => {
+      if (suppressScrollSyncRef.current) {
+        suppressScrollSyncRef.current = false;
+        scrollSyncTokenRef.current += 1;
+      }
+    };
+
+    scheduleSync();
+    const mainContainer = container.closest('main');
+    const resizeObserver = new ResizeObserver(scheduleSync);
+    resizeObserver.observe(container);
     container.addEventListener('scroll', scheduleSync, { passive: true });
-    window.addEventListener('scroll', scheduleSync, { passive: true });
+    container.addEventListener('wheel', releaseSuppressionOnUserScroll, { passive: true });
+    container.addEventListener('touchstart', releaseSuppressionOnUserScroll, { passive: true });
+    container.addEventListener('pointerdown', releaseSuppressionOnUserScroll, { passive: true });
+    mainContainer?.addEventListener('scroll', scheduleSync, { passive: true });
     return () => {
       if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      resizeObserver.disconnect();
       container.removeEventListener('scroll', scheduleSync);
-      window.removeEventListener('scroll', scheduleSync);
+      container.removeEventListener('wheel', releaseSuppressionOnUserScroll);
+      container.removeEventListener('touchstart', releaseSuppressionOnUserScroll);
+      container.removeEventListener('pointerdown', releaseSuppressionOnUserScroll);
+      mainContainer?.removeEventListener('scroll', scheduleSync);
     };
-  }, [file, numPages, effectiveSpreadMode, isFocusActive]);
+  }, [active, file, numPages, effectiveSpreadMode, isFocusActive, scale, rotation]);
 
   useEffect(() => {
     if (!viewport.current) return;
@@ -270,31 +293,58 @@ export default function PDFViewer({
   useEffect(() => {
     clearReaderHighlights();
     activeDocIdRef.current += 1;
+    suppressScrollSyncRef.current = false;
+    scrollSyncTokenRef.current += 1;
+    const [raf1, raf2] = scrollUnblockRafsRef.current;
+    if (raf1) window.cancelAnimationFrame(raf1);
+    if (raf2) window.cancelAnimationFrame(raf2);
+    scrollUnblockRafsRef.current = [0, 0];
+    if (viewport.current) viewport.current.scrollTop = 0;
     return () => {
       clearReaderHighlights();
+      const [pending1, pending2] = scrollUnblockRafsRef.current;
+      if (pending1) window.cancelAnimationFrame(pending1);
+      if (pending2) window.cancelAnimationFrame(pending2);
+      scrollUnblockRafsRef.current = [0, 0];
     };
   }, [file]);
 
   const scrollToPage = useCallback((page: number, focusTarget = true) => {
+    const [prev1, prev2] = scrollUnblockRafsRef.current;
+    if (prev1) window.cancelAnimationFrame(prev1);
+    if (prev2) window.cancelAnimationFrame(prev2);
+    const token = ++scrollSyncTokenRef.current;
     suppressScrollSyncRef.current = true;
     setActivePage(page);
-    const target = document.getElementById(`viewer-page-${page}`);
+    const container = viewport.current;
+    const target = container?.querySelector<HTMLElement>(`[id="viewer-page-${page}"]`) ?? document.getElementById(`viewer-page-${page}`);
     target?.scrollIntoView({ block: 'start', behavior: 'instant' });
     if (focusTarget) target?.focus({ preventScroll: true });
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        suppressScrollSyncRef.current = false;
+    const raf1 = window.requestAnimationFrame(() => {
+      const raf2 = window.requestAnimationFrame(() => {
+        if (scrollSyncTokenRef.current === token) {
+          suppressScrollSyncRef.current = false;
+          scrollUnblockRafsRef.current = [0, 0];
+        }
       });
+      scrollUnblockRafsRef.current = [0, raf2];
     });
+    scrollUnblockRafsRef.current = [raf1, 0];
   }, []);
 
+  const jumpToPageAndAnnounce = useCallback((page: number) => {
+    scrollToPage(page, false);
+    setStatusMessage(`Page ${page} of ${numPages}.`);
+  }, [numPages, scrollToPage]);
+
   const commitPageJump = useCallback(() => {
+    if (!isEditingPage) return;
     const parsed = parsePageJumpInput(pageInput, numPages);
     setIsEditingPage(false);
     if (parsed !== null) {
-      scrollToPage(parsed, false);
+      jumpToPageAndAnnounce(parsed);
     }
-  }, [pageInput, numPages, scrollToPage]);
+  }, [isEditingPage, pageInput, numPages, jumpToPageAndAnnounce]);
 
   const searchMatches = useMemo(
     () => searchDocumentPages(extractedPages, searchQuery),
@@ -744,6 +794,7 @@ export default function PDFViewer({
                   alignItems: 'center',
                   gap: 0.25,
                   width: compactToolbar ? '100%' : 'auto',
+                  py: 0.5,
                   flexWrap: compactToolbar ? 'nowrap' : 'wrap',
                   overflowX: compactToolbar ? 'auto' : 'visible',
                   scrollbarWidth: 'none',
@@ -884,10 +935,22 @@ export default function PDFViewer({
                     <Tooltip title="Previous page">
                       <span>
                         <IconButton
+                          ref={prevPageButtonRef}
                           aria-label="Previous page"
                           size="small"
                           disabled={activePage <= 1}
-                          onClick={() => scrollToPage(Math.max(1, activePage - 1), false)}
+                          onPointerDown={() => {
+                            skipBlurCommitRef.current = true;
+                          }}
+                          onClick={() => {
+                            const nextPage = Math.max(1, activePage - 1);
+                            const wasFocused = document.activeElement === prevPageButtonRef.current;
+                            setIsEditingPage(false);
+                            jumpToPageAndAnnounce(nextPage);
+                            if (wasFocused && nextPage <= 1) {
+                              requestAnimationFrame(() => nextPageButtonRef.current?.focus());
+                            }
+                          }}
                           sx={{ minWidth: 36, minHeight: 36, '@media (pointer: coarse)': { minWidth: 44, minHeight: 44 } }}
                         >
                           <NavigateBefore fontSize="small" />
@@ -898,19 +961,22 @@ export default function PDFViewer({
                       component="input"
                       type="text"
                       inputMode="numeric"
-                      pattern="[0-9]*"
                       aria-label="Current page"
                       value={displayedPageInput}
                       onFocus={event => {
                         skipBlurCommitRef.current = false;
                         setPageInput(String(activePage));
-                        setIsEditingPage(true);
+                        setIsEditingPage(false);
                         event.currentTarget.select();
                       }}
-                      onChange={event => setPageInput(event.target.value)}
+                      onChange={event => {
+                        setPageInput(event.target.value);
+                        setIsEditingPage(true);
+                      }}
                       onBlur={() => {
                         if (skipBlurCommitRef.current) {
                           skipBlurCommitRef.current = false;
+                          setIsEditingPage(false);
                           return;
                         }
                         commitPageJump();
@@ -929,21 +995,23 @@ export default function PDFViewer({
                       }}
                       className="tabular-nums"
                       sx={{
-                        width: `${Math.max(2.6, String(numPages).length + 1.4)}ch`,
+                        width: `${Math.max(2.8, String(numPages).length + 1.5)}ch`,
                         minWidth: 36,
-                        minHeight: 28,
+                        minHeight: 32,
                         px: 0.5,
                         py: 0.25,
-                        border: '1px solid var(--pdfy-glass-hairline)',
+                        border: '1px solid',
+                        borderColor: 'text.secondary',
                         borderRadius: '8px',
-                        bgcolor: 'transparent',
+                        bgcolor: 'background.paper',
                         color: 'text.primary',
                         font: 'inherit',
                         fontSize: '0.8125rem',
                         fontWeight: 600,
                         textAlign: 'center',
                         outlineOffset: '2px',
-                        '@media (pointer: coarse)': { minHeight: 36 },
+                        '@media (pointer: coarse)': { minHeight: 44 },
+                        '@media (forced-colors: active)': { borderColor: 'CanvasText' },
                       }}
                     />
                     <Typography
@@ -956,10 +1024,22 @@ export default function PDFViewer({
                     <Tooltip title="Next page">
                       <span>
                         <IconButton
+                          ref={nextPageButtonRef}
                           aria-label="Next page"
                           size="small"
                           disabled={activePage >= numPages}
-                          onClick={() => scrollToPage(Math.min(numPages, activePage + 1), false)}
+                          onPointerDown={() => {
+                            skipBlurCommitRef.current = true;
+                          }}
+                          onClick={() => {
+                            const nextPage = Math.min(numPages, activePage + 1);
+                            const wasFocused = document.activeElement === nextPageButtonRef.current;
+                            setIsEditingPage(false);
+                            jumpToPageAndAnnounce(nextPage);
+                            if (wasFocused && nextPage >= numPages) {
+                              requestAnimationFrame(() => prevPageButtonRef.current?.focus());
+                            }
+                          }}
                           sx={{ minWidth: 36, minHeight: 36, '@media (pointer: coarse)': { minWidth: 44, minHeight: 44 } }}
                         >
                           <NavigateNext fontSize="small" />
@@ -974,6 +1054,7 @@ export default function PDFViewer({
                   display: 'flex',
                   gap: 0.75,
                   width: compactToolbar ? '100%' : 'auto',
+                  py: 0.5,
                   flexWrap: compactToolbar ? 'nowrap' : 'wrap',
                   overflowX: compactToolbar ? 'auto' : 'visible',
                   pr: compactToolbar ? 2 : 0,
@@ -1151,6 +1232,9 @@ export default function PDFViewer({
                             key={index}
                             aria-label={`Go to page ${index + 1}`}
                             aria-current={activePage === index + 1 ? 'page' : undefined}
+                            onPointerDown={() => {
+                              skipBlurCommitRef.current = true;
+                            }}
                             onClick={() => scrollToPage(index + 1)}
                             sx={{
                               p: 0.625,
@@ -1183,6 +1267,9 @@ export default function PDFViewer({
                           <Button
                             size="small"
                             disabled={item.pageNumber === null}
+                            onPointerDown={() => {
+                              skipBlurCommitRef.current = true;
+                            }}
                             onClick={() => item.pageNumber !== null && scrollToPage(item.pageNumber)}
                             sx={{
                               width: '100%',

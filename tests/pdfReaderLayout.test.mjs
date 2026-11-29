@@ -58,16 +58,32 @@ test('findMostVisiblePage selects the page with greatest viewport overlap and br
     { pageNumber: 2, top: 500, bottom: 600 },
   ];
   assert.equal(findMostVisiblePage(gappedPages, 340, 40), 2);
+
+  // Handles zero/negative viewport height, NaN/Infinity bounds, inverted top/bottom, and tall pages covering viewport
+  assert.equal(findMostVisiblePage(pages, 0, 0, 3), 3);
+  assert.equal(findMostVisiblePage([
+    { pageNumber: 1, top: Number.NaN, bottom: 200 },
+    { pageNumber: 2, top: 600, bottom: 100 }, // inverted bounds
+  ], 150, 100, 1), 2);
+  assert.equal(findMostVisiblePage([
+    { pageNumber: 1, top: -200, bottom: 800 },
+    { pageNumber: 2, top: 820, bottom: 1400 },
+  ], 0, 400), 1);
 });
 
 test('parsePageJumpInput validates numeric strings and clamps to document bounds', () => {
   assert.equal(parsePageJumpInput('2', 5), 2);
+  assert.equal(parsePageJumpInput('+2', 5), 2);
   assert.equal(parsePageJumpInput('  4 ', 5), 4);
   assert.equal(parsePageJumpInput('0', 5), 1);
   assert.equal(parsePageJumpInput('-3', 5), 1);
   assert.equal(parsePageJumpInput('99', 5), 5);
+  assert.equal(parsePageJumpInput('99999999999999999999', 5), 5);
   assert.equal(parsePageJumpInput('', 5), null);
   assert.equal(parsePageJumpInput('   ', 5), null);
   assert.equal(parsePageJumpInput('2a', 5), null);
+  assert.equal(parsePageJumpInput('2.5', 5), null);
+  assert.equal(parsePageJumpInput('1e2', 5), null);
   assert.equal(parsePageJumpInput('1', 0), null);
+  assert.equal(parsePageJumpInput('1', Number.NaN), null);
 });

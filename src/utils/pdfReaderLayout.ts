@@ -114,8 +114,10 @@ export function parsePageJumpInput(raw: string, numPages: number): number | null
   if (!Number.isFinite(numPages) || numPages < 1) return null;
   const trimmed = raw.trim();
   if (!/^[+-]?\d+$/.test(trimmed)) return null;
-  const parsed = Number.parseInt(trimmed, 10);
-  if (!Number.isSafeInteger(parsed)) return null;
   const maxPage = Math.floor(numPages);
+  if (trimmed.startsWith('-')) return 1;
+  const digits = trimmed.startsWith('+') ? trimmed.slice(1) : trimmed;
+  if (digits.length > 15) return maxPage;
+  const parsed = Number.parseInt(digits, 10);
   return Math.min(maxPage, Math.max(1, parsed));
 }
