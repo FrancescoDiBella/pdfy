@@ -102,3 +102,16 @@ for (const colorScheme of ['light', 'dark'] as const) {
     });
   }
 }
+
+test('Liquid Glass mounts deferred SVG filters in Blink and skips them when forced-colors is active', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-lg-refract', '1');
+  for (const id of ['lg-pill', 'lg-lens', 'lg-orb', 'lg-panel']) {
+    await expect(page.locator(`filter#${id} feImage`)).toHaveAttribute('href', /^data:image\/png;base64,/);
+  }
+
+  await page.emulateMedia({ forcedColors: 'active' });
+  await page.goto('/');
+  await expect(page.locator('html')).not.toHaveAttribute('data-lg-refract', '1');
+  await expect(page.locator('filter#lg-pill')).toHaveCount(0);
+});

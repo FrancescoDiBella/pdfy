@@ -3,34 +3,64 @@ import {
   LIQUID_GLASS_PRESETS,
   bindLiquidGlassPointerSheen,
   detectSvgBackdropSupport,
-  generateBezelMapDataUrl,
-  type LiquidGlassPreset,
+  getCachedBezelFilterMaps,
+  getCachedBezelFilterMapsIfReady,
+  type RenderedPreset,
 } from '../utils/liquidGlass';
 
-interface RenderedPreset {
-  preset: LiquidGlassPreset;
-  href: string;
-}
-
-function buildFilterMaps(): RenderedPreset[] {
-  return LIQUID_GLASS_PRESETS.map(preset => ({
-    preset,
-    href: generateBezelMapDataUrl(preset.width, preset.height, preset.radius, preset.bezel, preset.ior),
-  }));
-}
-
 export default function LiquidGlassFilters() {
-  const [filterMaps] = useState<RenderedPreset[]>(buildFilterMaps);
+  const [filterMaps, setFilterMaps] = useState<RenderedPreset[]>(() => getCachedBezelFilterMapsIfReady() ?? []);
+
+  useEffect(() => bindLiquidGlassPointerSheen(document), []);
 
   useEffect(() => {
     const root = document.documentElement;
+    let cancelled = false;
+    let idleId: number | null = null;
+    let rafId: number | null = null;
     const hasAllMaps = filterMaps.length === LIQUID_GLASS_PRESETS.length && filterMaps.every(entry => Boolean(entry.href));
 
+    const cancelScheduledGeneration = () => {
+      if (idleId !== null && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleId);
+        idleId = null;
+      }
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+
+    const scheduleMapGeneration = () => {
+      if (cancelled || hasAllMaps || idleId !== null || rafId !== null) return;
+      const runGeneration = () => {
+        idleId = null;
+        rafId = null;
+        if (cancelled) return;
+        const maps = getCachedBezelFilterMaps();
+        if (maps && !cancelled) {
+          setFilterMaps(maps);
+        }
+      };
+
+      if (typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(runGeneration, { timeout: 200 });
+      } else {
+        rafId = window.requestAnimationFrame(runGeneration);
+      }
+    };
+
     const syncRefractAttribute = () => {
-      if (hasAllMaps && detectSvgBackdropSupport()) {
+      const supported = detectSvgBackdropSupport();
+      if (supported && hasAllMaps) {
         root.dataset.lgRefract = '1';
       } else {
         delete root.dataset.lgRefract;
+        if (supported && !hasAllMaps) {
+          scheduleMapGeneration();
+        } else {
+          cancelScheduledGeneration();
+        }
       }
     };
 
@@ -41,15 +71,18 @@ export default function LiquidGlassFilters() {
     reducedTransparencyQuery?.addEventListener?.('change', syncRefractAttribute);
     forcedColorsQuery?.addEventListener?.('change', syncRefractAttribute);
 
-    const unbindPointerSheen = bindLiquidGlassPointerSheen(document);
-
     return () => {
+      cancelled = true;
+      cancelScheduledGeneration();
       reducedTransparencyQuery?.removeEventListener?.('change', syncRefractAttribute);
       forcedColorsQuery?.removeEventListener?.('change', syncRefractAttribute);
-      unbindPointerSheen();
       delete root.dataset.lgRefract;
     };
   }, [filterMaps]);
+
+  if (filterMaps.length === 0) {
+    return null;
+  }
 
   return (
     <svg

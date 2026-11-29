@@ -5,6 +5,9 @@ import {
   computeBezelDisplacementField,
   detectSvgBackdropSupport,
   generateBezelMapDataUrl,
+  getCachedBezelFilterMaps,
+  getCachedBezelFilterMapsIfReady,
+  resetBezelFilterMapCacheForTesting,
 } from '../src/utils/liquidGlass.ts';
 
 function pixelAt(data, width, x, y) {
@@ -165,4 +168,72 @@ test('detectSvgBackdropSupport enables Blink/Chromium only and guards non-Chromi
   assert.equal(detectSvgBackdropSupport({ ...base, userAgent: chromeUA, reducedTransparency: true }), false);
   assert.equal(detectSvgBackdropSupport({ ...base, userAgent: chromeUA, forcedColors: true }), false);
   assert.equal(detectSvgBackdropSupport({ ...base, userAgent: chromeUA, supportsBackdropBlur: false }), false);
+});
+
+test('getCachedBezelFilterMaps skips generation when unsupported and caches successful presets', () => {
+  resetBezelFilterMapCacheForTesting();
+  assert.equal(getCachedBezelFilterMapsIfReady(), null);
+
+  let generatorCalls = 0;
+  const fakeGenerator = (w, h) => {
+    generatorCalls += 1;
+    return `data:image/png;base64,${w}x${h}`;
+  };
+
+  // Unsupported environments trigger zero map generation work.
+  const unsupported = getCachedBezelFilterMaps(
+    {
+      supportsBackdropBlur: true,
+      reducedTransparency: true,
+      forcedColors: false,
+      userAgent: 'Mozilla/5.0 AppleWebKit/537.36 Chrome/135.0.0.0 Safari/537.36',
+    },
+    fakeGenerator,
+  );
+  assert.equal(unsupported, null);
+  assert.equal(generatorCalls, 0);
+  assert.equal(getCachedBezelFilterMapsIfReady(), null);
+
+  // Supported Blink environment generates once and caches subsequent lookups.
+  const chromeEnv = {
+    supportsBackdropBlur: true,
+    reducedTransparency: false,
+    forcedColors: false,
+    userAgent: 'Mozilla/5.0 AppleWebKit/537.36 Chrome/135.0.0.0 Safari/537.36',
+  };
+
+  // Partial failure must not cache incomplete maps and must allow recovery.
+  let failOnce = true;
+  const partialResult = getCachedBezelFilterMaps(chromeEnv, (w, h) => {
+    if (failOnce) {
+      failOnce = false;
+      return '';
+    }
+    return fakeGenerator(w, h);
+  });
+  assert.equal(partialResult, null);
+  assert.equal(getCachedBezelFilterMapsIfReady(chromeEnv), null);
+
+  generatorCalls = 0;
+  const first = getCachedBezelFilterMaps(chromeEnv, fakeGenerator);
+  assert.ok(first);
+  assert.equal(first.length, LIQUID_GLASS_PRESETS.length);
+  assert.equal(generatorCalls, LIQUID_GLASS_PRESETS.length);
+
+  const second = getCachedBezelFilterMaps(chromeEnv, fakeGenerator);
+  assert.equal(second, first);
+  assert.equal(generatorCalls, LIQUID_GLASS_PRESETS.length);
+  assert.equal(getCachedBezelFilterMapsIfReady(chromeEnv), first);
+
+  // Capability flip disables lookup without throwing away cached maps when toggled back.
+  assert.equal(getCachedBezelFilterMaps({ ...chromeEnv, forcedColors: true }, fakeGenerator), null);
+  assert.equal(getCachedBezelFilterMapsIfReady({ ...chromeEnv, forcedColors: true }), null);
+  assert.equal(getCachedBezelFilterMapsIfReady(chromeEnv), first);
+
+  resetBezelFilterMapCacheForTesting();
+});
+
+test('computeBezelDisplacementField guards non-finite inputs cleanly', () => {
+  const nanField = computeBezelDisplacementField(Number.NaN, Number.POSITIVE_INFINITY, Number.NaN, Number.NaN, Number.NaN);
+  assert.deepEqual([...nanField], [128, 128, 128, 255]);
 });
