@@ -1,4 +1,6 @@
 import { PDFDocument, degrees, pushGraphicsState, popGraphicsState, rectangle, clip, endPath } from 'pdf-lib';
+import { sanitizeFilenameSegment } from './pdfSplit.ts';
+import { createZipArchive } from './zipArchive.ts';
 
 export type ImagePageSizePreset = 'match' | 'a4' | 'letter';
 export type ImageOrientationPreset = 'auto' | 'portrait' | 'landscape';
@@ -156,4 +158,23 @@ export async function composeImagesToPDF(
   }
 
   return await outDoc.save();
+}
+
+export function buildImagesZipFilename(sourceFileName: string): string {
+  const base = sanitizeFilenameSegment(sourceFileName, 'document');
+  return `${base}_images.zip`;
+}
+
+export function createRenderedImagesZip(
+  entries: Array<{ filename: string; bytes: Uint8Array }>,
+): Uint8Array {
+  if (!entries.length) {
+    throw new Error('Render at least one image before creating a ZIP archive.');
+  }
+  return createZipArchive(
+    entries.map(entry => ({
+      name: entry.filename,
+      data: entry.bytes,
+    })),
+  );
 }

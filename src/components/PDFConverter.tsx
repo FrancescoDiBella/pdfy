@@ -27,6 +27,7 @@ import {
   DownloadOutlined,
   DragIndicator,
   EditOutlined,
+  FolderZipOutlined,
   ImageOutlined,
   PermMediaOutlined,
   PrintOutlined,
@@ -37,7 +38,9 @@ import { PDFDocument } from 'pdf-lib';
 import { usePDFSession, type PDFSession } from '../hooks/usePDFSession';
 import { parsePageRange } from '../utils/pageRanges';
 import {
+  buildImagesZipFilename,
   composeImagesToPDF,
+  createRenderedImagesZip,
   reorderImageItems,
   type ImageFitMode,
   type ImageMarginPreset,
@@ -636,7 +639,8 @@ function ImagesToPDFTab({
 
 function PDFToImagesTab({ initialFile, active }: { initialFile?: File | null; active: boolean }) {
   const replacement = usePDFSession(preparePdfForExport, initialFile);
-  const [isExporting, setIsExporting] = useState(false);
+  const [exportingSessionId, setExportingSessionId] = useState<number | null>(null);
+  const isExporting = exportingSessionId !== null && exportingSessionId === replacement.session?.id;
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
@@ -661,7 +665,12 @@ function PDFToImagesTab({ initialFile, active }: { initialFile?: File | null; ac
       />
       {replacement.session && (
         <Box component="fieldset" disabled={replacement.isReading || !!replacement.pending} sx={{ border: 0, m: 0, p: 0, minWidth: 0 }}>
-          <PDFToImagesWorkspace key={replacement.session.id} session={replacement.session} onExporting={setIsExporting} />
+          <legend className="sr-only">PDF to images workspace</legend>
+          <PDFToImagesWorkspace
+            key={replacement.session.id}
+            session={replacement.session}
+            onExporting={exporting => setExportingSessionId(exporting ? replacement.session!.id : null)}
+          />
         </Box>
       )}
     </Box>
@@ -681,17 +690,32 @@ function PDFToImagesWorkspace({
   const [dpi, setDpi] = useState<96 | 150 | 250>(150);
   const [jpegQuality, setJpegQuality] = useState(88);
   const [isRendering, setIsRendering] = useState(false);
+  const [isZipping, setIsZipping] = useState(false);
   const [progressText, setProgressText] = useState<string | null>(null);
+  const [statusAnnouncement, setStatusAnnouncement] = useState('');
   const [rendered, setRendered] = useState<RenderedPDFImage[]>([]);
   const [feedback, setFeedback] = useState<{ severity: 'success' | 'error' | 'info'; message: string } | null>(null);
 
+  const mountedRef = useRef(true);
   const urlsRef = useRef<Set<string>>(new Set());
+  const pendingRevokesRef = useRef<Map<number, string>>(new Map());
+  const renderButtonRef = useRef<HTMLButtonElement>(null);
+  const zipButtonRef = useRef<HTMLButtonElement>(null);
+  const busy = isRendering || isZipping;
 
   useEffect(() => {
+    mountedRef.current = true;
     const urls = urlsRef.current;
+    const pendingRevokes = pendingRevokesRef.current;
     return () => {
+      mountedRef.current = false;
       urls.forEach(url => URL.revokeObjectURL(url));
       urls.clear();
+      pendingRevokes.forEach((url, timerId) => {
+        window.clearTimeout(timerId);
+        URL.revokeObjectURL(url);
+      });
+      pendingRevokes.clear();
     };
   }, []);
 
@@ -706,11 +730,12 @@ function PDFToImagesWorkspace({
   }, [rangeMode, pageRange, data.pageCount]);
 
   const handleRender = async () => {
-    if (isRendering || rangeValidation.error) return;
+    if (isRendering || isZipping || rangeValidation.error) return;
     setIsRendering(true);
     onExporting(true);
     setFeedback(null);
     setProgressText('Preparing PDF pages…');
+    setStatusAnnouncement('Rendering PDF pages as images.');
 
     rendered.forEach(item => {
       URL.revokeObjectURL(item.previewUrl);
@@ -729,17 +754,37 @@ function PDFToImagesWorkspace({
           dpi,
           jpegQuality: jpegQuality / 100,
         },
-        (done, total) => setProgressText(`Rendering page ${Math.min(done + 1, total)} of ${total}…`),
+        (done, total) => {
+          if (mountedRef.current) {
+            setProgressText(`Rendering page ${Math.min(done + 1, total)} of ${total}…`);
+          }
+        },
       );
+      if (!mountedRef.current) {
+        next.forEach(item => URL.revokeObjectURL(item.previewUrl));
+        return;
+      }
       next.forEach(item => urlsRef.current.add(item.previewUrl));
       setRendered(next);
-      setFeedback({ severity: 'success', message: `Rendered ${next.length} ${next.length === 1 ? 'image' : 'images'} ready to download.` });
+      const msg = `Rendered ${next.length} ${next.length === 1 ? 'image' : 'images'} ready to download.`;
+      setFeedback({ severity: 'success', message: msg });
+      setStatusAnnouncement(msg);
     } catch (err) {
-      setFeedback({ severity: 'error', message: err instanceof Error ? err.message : 'Could not render PDF pages.' });
+      if (!mountedRef.current) return;
+      const msg = err instanceof Error ? err.message : 'Could not render PDF pages.';
+      setFeedback({ severity: 'error', message: msg });
+      setStatusAnnouncement(msg);
     } finally {
-      setProgressText(null);
-      setIsRendering(false);
-      onExporting(false);
+      if (mountedRef.current) {
+        setProgressText(null);
+        setIsRendering(false);
+        onExporting(false);
+        requestAnimationFrame(() => {
+          if (mountedRef.current && document.activeElement === document.body) {
+            renderButtonRef.current?.focus();
+          }
+        });
+      }
     }
   };
 
@@ -752,14 +797,57 @@ function PDFToImagesWorkspace({
     link.remove();
   };
 
-  const downloadAll = () => {
-    rendered.forEach((item, index) => {
-      window.setTimeout(() => downloadImage(item), index * 120);
-    });
-    setFeedback({
-      severity: 'info',
-      message: `Started ${rendered.length} downloads. Your browser may ask permission for multiple files.`,
-    });
+  const downloadAllAsZip = async () => {
+    if (!rendered.length || isRendering || isZipping) return;
+    setIsZipping(true);
+    onExporting(true);
+    setFeedback(null);
+    setStatusAnnouncement(`Packaging ${rendered.length} images into a ZIP archive.`);
+    let zipUrl: string | null = null;
+    try {
+      const entries: Array<{ filename: string; bytes: Uint8Array }> = [];
+      for (const item of rendered) {
+        const bytes = new Uint8Array(await item.blob.arrayBuffer());
+        if (!mountedRef.current) return;
+        entries.push({ filename: item.filename, bytes });
+      }
+      const zipBytes = createRenderedImagesZip(entries);
+      const zipName = buildImagesZipFilename(file.name);
+      const zipBlob = new Blob([zipBytes as BlobPart], { type: 'application/zip' });
+      zipUrl = URL.createObjectURL(zipBlob);
+      const link = document.createElement('a');
+      link.href = zipUrl;
+      link.download = zipName;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      const revokeTarget = zipUrl;
+      zipUrl = null;
+      const timerId = window.setTimeout(() => {
+        pendingRevokesRef.current.delete(timerId);
+        URL.revokeObjectURL(revokeTarget);
+      }, 1000);
+      pendingRevokesRef.current.set(timerId, revokeTarget);
+      const msg = `Downloaded ${zipName} (${rendered.length} images).`;
+      setFeedback({ severity: 'success', message: msg });
+      setStatusAnnouncement(msg);
+    } catch (err) {
+      if (zipUrl) URL.revokeObjectURL(zipUrl);
+      if (!mountedRef.current) return;
+      const msg = err instanceof Error ? err.message : 'Could not package the images ZIP archive.';
+      setFeedback({ severity: 'error', message: msg });
+      setStatusAnnouncement(msg);
+    } finally {
+      if (mountedRef.current) {
+        setIsZipping(false);
+        onExporting(false);
+        requestAnimationFrame(() => {
+          if (mountedRef.current && document.activeElement === document.body) {
+            zipButtonRef.current?.focus();
+          }
+        });
+      }
+    }
   };
 
   return (
@@ -773,9 +861,10 @@ function PDFToImagesWorkspace({
             </Typography>
           </Box>
           <Button
+            ref={renderButtonRef}
             variant="contained"
             startIcon={isRendering ? <CircularProgress size={18} color="inherit" /> : <ImageOutlined />}
-            disabled={isRendering || !!rangeValidation.error}
+            disabled={busy || !!rangeValidation.error}
             onClick={handleRender}
             sx={{ minWidth: { sm: 215 } }}
           >
@@ -791,6 +880,7 @@ function PDFToImagesWorkspace({
               size="small"
               aria-label="Export page range mode"
               value={rangeMode}
+              disabled={busy}
               onChange={(_, val) => { if (val) setRangeMode(val); }}
             >
               <ToggleButton value="all" className="tabular-nums">All pages ({data.pageCount})</ToggleButton>
@@ -802,6 +892,7 @@ function PDFToImagesWorkspace({
                 label="Page range"
                 placeholder="1-3, 5"
                 value={pageRange}
+                disabled={busy}
                 onChange={event => setPageRange(event.target.value)}
                 error={!!rangeValidation.error}
                 helperText={rangeValidation.error || 'Example: 1-2, 4'}
@@ -815,6 +906,7 @@ function PDFToImagesWorkspace({
             size="small"
             label="Image format"
             value={format}
+            disabled={busy}
             onChange={event => setFormat(event.target.value as 'image/png' | 'image/jpeg')}
             fullWidth
           >
@@ -827,6 +919,7 @@ function PDFToImagesWorkspace({
             size="small"
             label="Resolution"
             value={dpi}
+            disabled={busy}
             onChange={event => setDpi(Number(event.target.value) as 96 | 150 | 250)}
             fullWidth
           >
@@ -844,12 +937,14 @@ function PDFToImagesWorkspace({
               min={50}
               max={100}
               value={jpegQuality}
+              disabled={busy}
               onChange={(_, value) => setJpegQuality(value as number)}
             />
           </Box>
         )}
       </Paper>
 
+      <Typography role="status" className="sr-only">{statusAnnouncement}</Typography>
       {feedback && (
         <Alert severity={feedback.severity} onClose={() => setFeedback(null)} sx={{ overflowWrap: 'anywhere' }}>
           {feedback.message}
@@ -861,13 +956,22 @@ function PDFToImagesWorkspace({
           <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
             <Typography variant="h3" className="tabular-nums">Rendered images ({rendered.length})</Typography>
             {rendered.length > 1 && (
-              <Button variant="outlined" startIcon={<DownloadOutlined />} onClick={downloadAll} className="tabular-nums">
-                Download all ({rendered.length})
+              <Button
+                ref={zipButtonRef}
+                variant="outlined"
+                startIcon={isZipping ? <CircularProgress size={18} color="inherit" /> : <FolderZipOutlined />}
+                disabled={busy}
+                onClick={() => void downloadAllAsZip()}
+                className="tabular-nums"
+              >
+                {isZipping ? 'Packaging ZIP…' : `Download ZIP (${rendered.length})`}
               </Button>
             )}
           </Box>
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(220px, 100%), 1fr))', gap: 2 }}>
-            {rendered.map(item => (
+            {rendered.map(item => {
+              const itemFormatLabel = item.blob.type === 'image/jpeg' || item.filename.toLowerCase().endsWith('.jpg') ? 'JPEG' : 'PNG';
+              return (
               <Paper key={item.filename} variant="outlined" className="pdfy-page-tile pdfy-card-interactive" sx={{ p: 1.5, display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
                 <Box className="pdfy-workbench-mat" sx={{ borderRadius: 1, overflow: 'hidden', display: 'grid', placeItems: 'center', height: 180, p: 1 }}>
                   <Box
@@ -888,11 +992,12 @@ function PDFToImagesWorkspace({
                 <Typography variant="caption" color="text.secondary" className="tabular-nums">
                   {item.width} × {item.height} px · {(item.blob.size / 1024).toFixed(1)} KB
                 </Typography>
-                <Button variant="outlined" size="small" startIcon={<DownloadOutlined />} onClick={() => downloadImage(item)}>
-                  Download {format === 'image/png' ? 'PNG' : 'JPEG'}
+                <Button variant="outlined" size="small" disabled={busy} startIcon={<DownloadOutlined />} onClick={() => downloadImage(item)}>
+                  Download {itemFormatLabel}
                 </Button>
               </Paper>
-            ))}
+              );
+            })}
           </Box>
         </Paper>
       )}
