@@ -15,8 +15,6 @@ import PDFViewer from './components/PDFViewer';
 import AppearanceControl from './components/AppearanceControl';
 import CommandPalette, { type PaletteCommand } from './components/CommandPalette';
 import LiquidGlassFilters from './components/LiquidGlassFilters';
-import { preparePDFs } from './utils/pdfMerge';
-import { generateSamplePDF } from './utils/pdfSamples';
 import { isCommandPaletteShortcut } from './utils/commandPalette';
 import { consumeSharedPdfFiles, extractSharedTokenFromSearch } from './utils/shareTarget';
 
@@ -311,6 +309,7 @@ export default function App() {
       }
 
       const candidate = pdfFiles[0];
+      const { preparePDFs } = await import('./utils/pdfMerge');
       const { accepted } = await preparePDFs([candidate]);
       if (!accepted.length) {
         setDropNotice({
@@ -356,6 +355,7 @@ export default function App() {
           setDropNotice({ severity: 'warning', message: 'The opened file is not a PDF document.' });
           return;
         }
+        const { preparePDFs } = await import('./utils/pdfMerge');
         const { accepted } = await preparePDFs([pdfCandidate]);
         if (!accepted.length) {
           setDropNotice({
@@ -387,6 +387,7 @@ export default function App() {
           return;
         }
         const candidate = files.find(isPdfCandidate) ?? files[0];
+        const { preparePDFs } = await import('./utils/pdfMerge');
         const { accepted } = await preparePDFs([candidate]);
         if (cancelled) return;
         if (!accepted.length) {
@@ -443,7 +444,9 @@ export default function App() {
         keywords: ['sample', 'demo', 'example', 'executive', 'brief', 'read'],
         icon: <AutoAwesomeOutlined />,
         onSelect: () => {
-          void generateSamplePDF('executive-brief').then(sample => openInToolRef.current('view', sample));
+          void import('./utils/pdfSamples').then(({ generateSamplePDF }) =>
+            generateSamplePDF('executive-brief').then(sample => openInToolRef.current('view', sample)),
+          );
         },
       },
     ];
