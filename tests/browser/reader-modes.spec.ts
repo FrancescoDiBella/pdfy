@@ -208,3 +208,30 @@ test('Read tracks active page on scroll and supports Prev/Next and direct page j
   await expect(pagesRegion.locator('.react-pdf__Page__canvas')).toHaveCount(1);
   await expect(page.getByRole('group', { name: 'Page navigation', exact: true })).toHaveCount(0);
 });
+
+test('Read virtualizes far off-screen pages in multi-page PDFs while keeping direct page jump responsive', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await page.goto('/');
+  await dismissOfflineNotice(page);
+
+  await page.getByLabel('PDF to read').setInputFiles(await multiPagePDF(24));
+  const pagesRegion = page.getByRole('region', { name: 'PDF pages', exact: true });
+  await expect(page.locator('#viewer-page-1 .react-pdf__Page__canvas')).toBeVisible();
+
+  const initialCanvasCount = await pagesRegion.locator('.react-pdf__Page__canvas').count();
+  expect(initialCanvasCount).toBeLessThan(12);
+
+  const pageInput = page.getByRole('textbox', { name: 'Current page', exact: true });
+  await pageInput.fill('20');
+  await pageInput.press('Enter');
+  await expect(pageInput).toHaveValue('20');
+  await expect(page.locator('#viewer-page-20 .react-pdf__Page__canvas')).toBeVisible();
+
+  const jumpedCanvasCount = await pagesRegion.locator('.react-pdf__Page__canvas').count();
+  expect(jumpedCanvasCount).toBeLessThan(12);
+
+  await page.getByRole('button', { name: 'Page thumbnails', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Go to page 20', exact: true })).toHaveAttribute('aria-current', 'page');
+  const thumbCanvasCount = await page.locator('.reader-thumbnails .react-pdf__Page__canvas').count();
+  expect(thumbCanvasCount).toBeLessThan(16);
+});

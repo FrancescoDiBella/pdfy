@@ -124,3 +124,30 @@ for (const colorScheme of ['light', 'dark'] as const) {
     });
   }
 }
+
+test('Organize virtualizes multi-page PDFs (>6 pages) without clipping card previews', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  await navigate(page, 'Organize');
+  await page.getByLabel('PDF for Organize', { exact: true }).setInputFiles(
+    await pdfFileWithWidths('ten-portrait.pdf', Array.from({ length: 10 }, () => 280)),
+  );
+  const organizeTool = page.locator('[data-tool="organize"]');
+  const firstMat = organizeTool.locator('.pdfy-workbench-mat').first();
+  const firstCanvas = firstMat.locator('.react-pdf__Page__canvas');
+  await expect(firstCanvas).toBeVisible();
+
+  const fit = await firstMat.evaluate(mat => {
+    const canvas = mat.querySelector('.react-pdf__Page__canvas');
+    if (!canvas) return null;
+    const matRect = mat.getBoundingClientRect();
+    const canvasRect = canvas.getBoundingClientRect();
+    return {
+      fitsTop: canvasRect.top >= matRect.top - 1,
+      fitsBottom: canvasRect.bottom <= matRect.bottom + 1,
+      fitsLeft: canvasRect.left >= matRect.left - 1,
+      fitsRight: canvasRect.right <= matRect.right + 1,
+    };
+  });
+  expect(fit).toEqual({ fitsTop: true, fitsBottom: true, fitsLeft: true, fitsRight: true });
+});

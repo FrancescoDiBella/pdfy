@@ -17,6 +17,12 @@ async function navigate(page: Page, tool: string) {
   await page.getByRole('navigation', { name: 'PDF tools' }).getByRole('button', { name: tool, exact: true }).click();
 }
 
+async function dismissOfflineNotice(page: Page) {
+  const notice = page.getByRole('alert').filter({ hasText: 'PDFy is ready for offline use.' });
+  await expect(notice).toBeVisible({ timeout: 30000 });
+  await notice.getByRole('button', { name: 'Close' }).click();
+}
+
 async function keepWork(page: Page, tool: 'Split' | 'Info') {
   if (tool === 'Split') await expect(page.getByRole('textbox', { name: 'Page range', exact: true })).toHaveValue('1, 3');
   else await expect(page.getByRole('textbox', { name: 'Document title', exact: true })).toHaveValue('Keep my edits');
@@ -25,6 +31,7 @@ async function keepWork(page: Page, tool: 'Split' | 'Info') {
 for (const tool of ['Split', 'Info'] as const) {
   test(`${tool} rejects bad files and preserves work until a validated replacement is confirmed`, async ({ page }, testInfo) => {
     await page.goto('/');
+    await dismissOfflineNotice(page);
     await navigate(page, tool);
     const input = page.getByLabel(`PDF for ${tool}`, { exact: true });
     await input.setInputFiles(await pdfFile('same-name.pdf'));
@@ -87,6 +94,7 @@ for (const tool of ['Split', 'Info'] as const) {
       };
     });
     await page.goto('/');
+    await dismissOfflineNotice(page);
     await navigate(page, tool);
     const input = page.getByLabel(`PDF for ${tool}`, { exact: true });
     await input.setInputFiles(await pdfFile());
@@ -108,6 +116,7 @@ for (const tool of ['Split', 'Info'] as const) {
 
 test('Split supports keyboard selection, rejects invalid ranges, and exports pages in source order', async ({ page }) => {
   await page.goto('/');
+  await dismissOfflineNotice(page);
   await navigate(page, 'Split');
   await page.getByLabel('PDF for Split', { exact: true }).setInputFiles(await pdfFile());
   const third = page.getByRole('button', { name: 'Page 3', exact: true });
@@ -133,6 +142,7 @@ test('Split supports keyboard selection, rejects invalid ranges, and exports pag
 
 test('Info exports changed fields and a cleared copy while preserving the working form', async ({ page }) => {
   await page.goto('/');
+  await dismissOfflineNotice(page);
   await navigate(page, 'Info');
   await page.getByLabel('PDF for Info', { exact: true }).setInputFiles(await pdfFile());
   const title = page.getByRole('textbox', { name: 'Document title', exact: true });
@@ -155,9 +165,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
       await page.goto('/');
-      const notice = page.getByRole('alert').filter({ hasText: 'PDFy is ready for offline use.' });
-      await expect(notice).toBeVisible({ timeout: 30000 });
-      await notice.getByRole('button', { name: 'Close' }).click();
+      await dismissOfflineNotice(page);
       for (const tool of ['Split', 'Info']) {
         await navigate(page, tool);
         const empty = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze();

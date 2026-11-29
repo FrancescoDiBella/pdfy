@@ -4,6 +4,12 @@ import { RotateRight, RotateLeft, DeleteOutlined, ArrowBack, ArrowForward, Conte
 import { PDFDocument, StandardFonts, rgb, degrees } from 'pdf-lib';
 import { Document, Page, pdfjs } from 'react-pdf';
 import { pdfDocumentOptions } from '../utils/pdfRendering';
+import {
+  DEFAULT_TILE_OVERSCAN_PX,
+  estimatePageHeight,
+  shouldVirtualizePdfDocument,
+} from '../utils/pdfViewportWindow';
+import LazyPDFPage from './LazyPDFPage';
 import { generateSamplePDF } from '../utils/pdfSamples';
 import { appendPDFsToFile } from '../utils/pdfMerge';
 import {
@@ -738,7 +744,17 @@ function OrganizerWorkspace({
               {page.originalIndex === -1 ? (
                 <Box sx={{ height: '100%', maxWidth: '100%', aspectRatio: '210 / 297', bgcolor: '#FFFFFF', boxShadow: '0 2px 8px rgba(0, 0, 0, 0.16)', clipPath: previewClip }} />
               ) : (
-                <Page pageNumber={page.originalIndex + 1} width={180} renderTextLayer={false} renderAnnotationLayer={false} />
+                <LazyPDFPage
+                  virtualize={shouldVirtualizePdfDocument(pageConfigs.length)}
+                  forceMount={index < 6}
+                  fillContainer
+                  estimatedWidth={180}
+                  estimatedHeight={estimatePageHeight(180)}
+                  rootMargin={`${DEFAULT_TILE_OVERSCAN_PX}px 0px`}
+                  sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                >
+                  <Page pageNumber={page.originalIndex + 1} width={180} renderTextLayer={false} renderAnnotationLayer={false} />
+                </LazyPDFPage>
               )}
             </Box>
             {enableWatermark && <Typography sx={{ position: 'absolute', pointerEvents: 'none', color: watermarkColor, opacity: watermarkOpacity, transform: watermarkDiagonal ? 'rotate(-45deg)' : 'none', fontWeight: 700, fontSize: Math.max(10, watermarkSize * 0.28), textAlign: 'center', overflowWrap: 'anywhere' }}>{watermarkText}</Typography>}
