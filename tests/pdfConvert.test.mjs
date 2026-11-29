@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { PDFDocument } from 'pdf-lib';
 import {
   applyScanFilterToImageData,
+  buildImagesZipFilename,
   composeImagesToPDF,
+  createRenderedImagesZip,
   reorderImageItems,
   resolveTargetPageSize,
 } from '../src/utils/pdfConvert.ts';
@@ -65,4 +67,28 @@ test('applyScanFilterToImageData enhances light backgrounds to paper white and d
   ]);
   applyScanFilterToImageData(pixels);
   assert.deepEqual(Array.from(pixels), [255, 255, 255, 255, 12, 12, 12, 255]);
+});
+
+test('buildImagesZipFilename sanitizes source PDF names and falls back cleanly', () => {
+  assert.equal(buildImagesZipFilename('Quarterly Operations Dossier.pdf'), 'Quarterly_Operations_Dossier_images.zip');
+  assert.equal(buildImagesZipFilename('my/weird:file*name?.PDF'), 'my_weird_file_name_images.zip');
+  assert.equal(buildImagesZipFilename('...pdf'), 'document_images.zip');
+});
+
+test('createRenderedImagesZip produces a valid PKZIP archive and rejects empty lists', () => {
+  assert.throws(
+    () => createRenderedImagesZip([]),
+    /Render at least one image/i,
+  );
+
+  const zipBytes = createRenderedImagesZip([
+    { filename: 'scan_page_1.png', bytes: TINY_PNG },
+    { filename: 'scan_page_2.png', bytes: TINY_PNG },
+  ]);
+
+  // Local file header PK\x03\x04
+  assert.deepEqual(Array.from(zipBytes.slice(0, 4)), [0x50, 0x4b, 0x03, 0x04]);
+  const text = Buffer.from(zipBytes).toString('latin1');
+  assert.match(text, /scan_page_1\.png/);
+  assert.match(text, /scan_page_2\.png/);
 });

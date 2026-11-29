@@ -27,6 +27,7 @@ import {
   DownloadOutlined,
   DragIndicator,
   EditOutlined,
+  FolderZipOutlined,
   ImageOutlined,
   PermMediaOutlined,
   PrintOutlined,
@@ -37,7 +38,9 @@ import { PDFDocument } from 'pdf-lib';
 import { usePDFSession, type PDFSession } from '../hooks/usePDFSession';
 import { parsePageRange } from '../utils/pageRanges';
 import {
+  buildImagesZipFilename,
   composeImagesToPDF,
+  createRenderedImagesZip,
   reorderImageItems,
   type ImageFitMode,
   type ImageMarginPreset,
@@ -681,6 +684,7 @@ function PDFToImagesWorkspace({
   const [dpi, setDpi] = useState<96 | 150 | 250>(150);
   const [jpegQuality, setJpegQuality] = useState(88);
   const [isRendering, setIsRendering] = useState(false);
+  const [isZipping, setIsZipping] = useState(false);
   const [progressText, setProgressText] = useState<string | null>(null);
   const [rendered, setRendered] = useState<RenderedPDFImage[]>([]);
   const [feedback, setFeedback] = useState<{ severity: 'success' | 'error' | 'info'; message: string } | null>(null);
@@ -752,14 +756,46 @@ function PDFToImagesWorkspace({
     link.remove();
   };
 
-  const downloadAll = () => {
-    rendered.forEach((item, index) => {
-      window.setTimeout(() => downloadImage(item), index * 120);
-    });
-    setFeedback({
-      severity: 'info',
-      message: `Started ${rendered.length} downloads. Your browser may ask permission for multiple files.`,
-    });
+  const downloadAllAsZip = async () => {
+    if (!rendered.length || isRendering || isZipping) return;
+    setIsZipping(true);
+    onExporting(true);
+    setFeedback(null);
+    let zipUrl: string | null = null;
+    try {
+      const entries = await Promise.all(
+        rendered.map(async item => ({
+          filename: item.filename,
+          bytes: new Uint8Array(await item.blob.arrayBuffer()),
+        })),
+      );
+      const zipBytes = createRenderedImagesZip(entries);
+      const zipName = buildImagesZipFilename(file.name);
+      const zipBlob = new Blob([zipBytes as BlobPart], { type: 'application/zip' });
+      zipUrl = URL.createObjectURL(zipBlob);
+      const link = document.createElement('a');
+      link.href = zipUrl;
+      link.download = zipName;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      const revokeTarget = zipUrl;
+      zipUrl = null;
+      window.setTimeout(() => URL.revokeObjectURL(revokeTarget), 1000);
+      setFeedback({
+        severity: 'success',
+        message: `Downloaded ${zipName} (${rendered.length} images).`,
+      });
+    } catch (err) {
+      if (zipUrl) URL.revokeObjectURL(zipUrl);
+      setFeedback({
+        severity: 'error',
+        message: err instanceof Error ? err.message : 'Could not package the images ZIP archive.',
+      });
+    } finally {
+      setIsZipping(false);
+      onExporting(false);
+    }
   };
 
   return (
@@ -775,7 +811,7 @@ function PDFToImagesWorkspace({
           <Button
             variant="contained"
             startIcon={isRendering ? <CircularProgress size={18} color="inherit" /> : <ImageOutlined />}
-            disabled={isRendering || !!rangeValidation.error}
+            disabled={isRendering || isZipping || !!rangeValidation.error}
             onClick={handleRender}
             sx={{ minWidth: { sm: 215 } }}
           >
@@ -861,8 +897,14 @@ function PDFToImagesWorkspace({
           <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
             <Typography variant="h3" className="tabular-nums">Rendered images ({rendered.length})</Typography>
             {rendered.length > 1 && (
-              <Button variant="outlined" startIcon={<DownloadOutlined />} onClick={downloadAll} className="tabular-nums">
-                Download all ({rendered.length})
+              <Button
+                variant="outlined"
+                startIcon={isZipping ? <CircularProgress size={18} color="inherit" /> : <FolderZipOutlined />}
+                disabled={isRendering || isZipping}
+                onClick={() => void downloadAllAsZip()}
+                className="tabular-nums"
+              >
+                {isZipping ? 'Packaging ZIP…' : `Download ZIP (${rendered.length})`}
               </Button>
             )}
           </Box>

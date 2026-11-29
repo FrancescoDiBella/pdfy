@@ -60,6 +60,16 @@ test('convert PDF to Images renders selectable pages as downloadable PNG or JPEG
   await convertTool.getByRole('button', { name: 'Download PNG', exact: true }).first().click();
   const imgDownload = await imgDownloadPromise;
   expect(imgDownload.suggestedFilename()).toBe('Quarterly_Operations_Dossier_page_1.png');
+
+  const zipDownloadPromise = page.waitForEvent('download');
+  await convertTool.getByRole('button', { name: 'Download ZIP (2)', exact: true }).click();
+  const zipDownload = await zipDownloadPromise;
+  expect(zipDownload.suggestedFilename()).toBe('Quarterly_Operations_Dossier_images.zip');
+  const zipBytes = await readFile((await zipDownload.path())!);
+  expect(Array.from(zipBytes.subarray(0, 4))).toEqual([0x50, 0x4b, 0x03, 0x04]);
+  const zipText = zipBytes.toString('latin1');
+  expect(zipText).toContain('Quarterly_Operations_Dossier_page_1.png');
+  expect(zipText).toContain('Quarterly_Operations_Dossier_page_3.png');
 });
 
 for (const colorScheme of ['light', 'dark'] as const) {
