@@ -152,7 +152,13 @@ export async function exportPDFPagesToImages(
 ): Promise<RenderedPDFImage[]> {
   const task = pdfjs.getDocument({ data: pdfBytes.slice(), ...pdfDocumentOptions });
   const results: RenderedPDFImage[] = [];
-  const baseName = fileName.replace(/\.pdf$/i, '') || 'document';
+  const baseName = Array.from(
+    fileName
+      .replace(/\.pdf$/i, '')
+      .replace(/[\\/:*?"<>|]+/g, '_')
+      .replace(/\.{2,}/g, '_'),
+    ch => (ch.charCodeAt(0) < 32 ? '_' : ch),
+  ).join('').trim() || 'document';
   const ext = options.format === 'image/png' ? 'png' : 'jpg';
 
   try {

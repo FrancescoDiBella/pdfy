@@ -37,10 +37,34 @@ function encodeDosDateTime(date: Date): { dosTime: number; dosDate: number } {
   return { dosTime, dosDate };
 }
 
+function stripControlAndReservedChars(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const code = text.charCodeAt(i);
+    if (code < 32 || ':*?"<>|'.includes(ch)) {
+      out += '_';
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function sanitizeZipEntryName(rawName: string, fallbackIndex: number): string {
+  const joined = rawName
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(segment => segment && segment !== '.' && segment !== '..')
+    .join('_');
+  const normalized = stripControlAndReservedChars(joined).trim();
+  return normalized || `file_${fallbackIndex + 1}`;
+}
+
 function deduplicateEntryNames(entries: ZipEntryInput[]): Array<{ name: string; data: Uint8Array; lastModified: Date }> {
   const used = new Set<string>();
   return entries.map((entry, idx) => {
-    const clean = entry.name.replace(/^\/+/, '').trim() || `file_${idx + 1}`;
+    const clean = sanitizeZipEntryName(entry.name, idx);
     let candidate = clean;
     if (used.has(candidate.toLowerCase())) {
       const dotIndex = clean.lastIndexOf('.');
@@ -68,6 +92,9 @@ function deduplicateEntryNames(entries: ZipEntryInput[]): Array<{ name: string; 
 export function createZipArchive(entries: ZipEntryInput[]): Uint8Array {
   if (entries.length === 0) {
     throw new Error('Cannot create an empty ZIP archive.');
+  }
+  if (entries.length > 0xffff) {
+    throw new Error('Too many files for a standard ZIP archive.');
   }
 
   const encoder = new TextEncoder();
@@ -107,6 +134,9 @@ export function createZipArchive(entries: ZipEntryInput[]): Uint8Array {
   }
 
   const totalSize = centralDirectoryOffset + centralDirectorySize + 22;
+  if (totalSize > 0xffffffff) {
+    throw new Error('Archive exceeds the 4 GiB standard ZIP size limit.');
+  }
   const output = new Uint8Array(totalSize);
   const view = new DataView(output.buffer);
 

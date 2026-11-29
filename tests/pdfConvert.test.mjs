@@ -9,6 +9,51 @@ import {
   reorderImageItems,
   resolveTargetPageSize,
 } from '../src/utils/pdfConvert.ts';
+import { crc32 } from '../src/utils/zipArchive.ts';
+
+function parseStoreZip(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const decoder = new TextDecoder();
+  const entries = [];
+  let cursor = 0;
+
+  while (cursor + 4 <= bytes.length && view.getUint32(cursor, true) === 0x04034b50) {
+    const flags = view.getUint16(cursor + 6, true);
+    const method = view.getUint16(cursor + 8, true);
+    const storedCrc = view.getUint32(cursor + 14, true);
+    const compSize = view.getUint32(cursor + 18, true);
+    const uncompSize = view.getUint32(cursor + 22, true);
+    const nameLen = view.getUint16(cursor + 26, true);
+    const extraLen = view.getUint16(cursor + 28, true);
+    const name = decoder.decode(bytes.subarray(cursor + 30, cursor + 30 + nameLen));
+    const dataStart = cursor + 30 + nameLen + extraLen;
+    const data = bytes.subarray(dataStart, dataStart + compSize);
+
+    assert.equal(method, 0);
+    assert.equal(flags & 0x0800, 0x0800);
+    assert.equal(compSize, uncompSize);
+    assert.equal(storedCrc, crc32(data));
+
+    entries.push({ name, data });
+    cursor = dataStart + compSize;
+  }
+
+  let cdEntries = 0;
+  while (cursor + 4 <= bytes.length && view.getUint32(cursor, true) === 0x02014b50) {
+    const nameLen = view.getUint16(cursor + 28, true);
+    const extraLen = view.getUint16(cursor + 30, true);
+    const commentLen = view.getUint16(cursor + 32, true);
+    cdEntries += 1;
+    cursor += 46 + nameLen + extraLen + commentLen;
+  }
+
+  assert.equal(cdEntries, entries.length);
+  assert.equal(view.getUint32(cursor, true), 0x06054b50);
+  assert.equal(view.getUint16(cursor + 10, true), entries.length);
+  assert.equal(cursor + 22, bytes.length);
+
+  return entries;
+}
 
 // Minimal valid 1x1 RGB PNG
 const TINY_PNG = Uint8Array.from([
@@ -73,22 +118,28 @@ test('buildImagesZipFilename sanitizes source PDF names and falls back cleanly',
   assert.equal(buildImagesZipFilename('Quarterly Operations Dossier.pdf'), 'Quarterly_Operations_Dossier_images.zip');
   assert.equal(buildImagesZipFilename('my/weird:file*name?.PDF'), 'my_weird_file_name_images.zip');
   assert.equal(buildImagesZipFilename('...pdf'), 'document_images.zip');
+  assert.equal(buildImagesZipFilename('日本語.pdf'), 'document_images.zip');
 });
 
-test('createRenderedImagesZip produces a valid PKZIP archive and rejects empty lists', () => {
+test('createRenderedImagesZip produces a valid PKZIP archive, deduplicates names, sanitizes paths, and rejects empty lists', () => {
   assert.throws(
     () => createRenderedImagesZip([]),
     /Render at least one image/i,
   );
 
   const zipBytes = createRenderedImagesZip([
+    { filename: '../unsafe/scan_page_1.png', bytes: TINY_PNG },
     { filename: 'scan_page_1.png', bytes: TINY_PNG },
-    { filename: 'scan_page_2.png', bytes: TINY_PNG },
+    { filename: 'scan_page_1.png', bytes: TINY_PNG },
   ]);
 
-  // Local file header PK\x03\x04
-  assert.deepEqual(Array.from(zipBytes.slice(0, 4)), [0x50, 0x4b, 0x03, 0x04]);
-  const text = Buffer.from(zipBytes).toString('latin1');
-  assert.match(text, /scan_page_1\.png/);
-  assert.match(text, /scan_page_2\.png/);
+  const parsed = parseStoreZip(zipBytes);
+  assert.deepEqual(parsed.map(entry => entry.name), [
+    'unsafe_scan_page_1.png',
+    'scan_page_1.png',
+    'scan_page_1_2.png',
+  ]);
+  for (const entry of parsed) {
+    assert.deepEqual(Array.from(entry.data), Array.from(TINY_PNG));
+  }
 });
