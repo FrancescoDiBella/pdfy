@@ -429,9 +429,10 @@ export default function App() {
       setSharedFile(handoff.file);
     }
     setSessions(previous => ({ ...previous, [handoff.mode]: { file: handoff.file, version: (previous[handoff.mode]?.version ?? 0) + 1 } }));
+    setViewMode(handoff.mode);
+    setMenuOpen(false);
     setHandoffConfirmed(true);
     setConfirmOpen(false);
-    navigate(handoff.mode);
   };
 
   const handoffLabel = navItems.find(item => item.mode === handoff?.mode)?.label ?? 'tool';
