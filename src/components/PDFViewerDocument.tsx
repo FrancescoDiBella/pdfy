@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentProps } from 'react';
 import {
   Box, Button, Typography, CircularProgress, IconButton, Tooltip, Divider, TextField, InputAdornment,
@@ -24,6 +24,15 @@ import {
   type ExtractedPageText,
   type FlattenedOutlineItem,
 } from '../utils/pdfTextSearch';
+import LazyPDFPage from './LazyPDFPage';
+import {
+  DEFAULT_PAGE_ASPECT_RATIO,
+  DEFAULT_TILE_OVERSCAN_PX,
+  DEFAULT_VIEWPORT_OVERSCAN_PX,
+  estimatePageHeight,
+  shouldForceMountPage,
+  shouldVirtualizePdfDocument,
+} from '../utils/pdfViewportWindow';
 import {
   buildPageSpreads,
   computePageRenderWidth,
@@ -57,9 +66,26 @@ export interface PDFViewerDocumentProps {
   onOpenInInspect?: (file: File) => void;
 }
 
-function ViewerPage({ viewRotation, ...props }: ComponentProps<typeof Page> & { viewRotation: number }) {
+const ViewerPage = memo(function ViewerPage({ viewRotation, ...props }: ComponentProps<typeof Page> & { viewRotation: number }) {
   const [originalRotation, setOriginalRotation] = useState<number>();
-  return <Page {...props} rotate={originalRotation === undefined ? undefined : (originalRotation + viewRotation) % 360} onLoadSuccess={page => setOriginalRotation(page.rotate)} />;
+  const handlePageLoadSuccess = useCallback((page: { rotate: number }) => {
+    setOriginalRotation(page.rotate);
+  }, []);
+  return <Page {...props} rotate={originalRotation === undefined ? undefined : (originalRotation + viewRotation) % 360} onLoadSuccess={handlePageLoadSuccess} />;
+});
+
+function yieldToIdle(): Promise<void> {
+  return new Promise(resolve => {
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(() => resolve(), { timeout: 120 });
+      return;
+    }
+    setTimeout(resolve, 0);
+  });
+}
+
+function yieldToMainThread(): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, 0));
 }
 
 const fileKeys = new WeakMap<File, number>();
@@ -150,6 +176,7 @@ export default function PDFViewerDocument({
 
   const readerStageRef = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
+  const thumbnailViewportRef = useRef<HTMLDivElement>(null);
   const progressBarRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const findToggleRef = useRef<HTMLButtonElement>(null);
@@ -497,11 +524,25 @@ export default function PDFViewerDocument({
       }
     };
 
+    let highlightRafId = 0;
+    const scheduleHighlightSync = () => {
+      if (highlightRafId) return;
+      highlightRafId = window.requestAnimationFrame(() => {
+        highlightRafId = 0;
+        syncHighlights();
+      });
+    };
+
     syncHighlights();
     if (!searchOpen || !searchQuery.trim() || !viewport.current) return;
-    const observer = new MutationObserver(() => syncHighlights());
+    const observer = new MutationObserver(scheduleHighlightSync);
     observer.observe(viewport.current, { childList: true, subtree: true });
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (highlightRafId) {
+        window.cancelAnimationFrame(highlightRafId);
+      }
+    };
   }, [searchOpen, searchQuery, activeMatch, numPages]);
 
   const handleDocumentLoad = (pdf: PdfProxyLike) => {
@@ -512,6 +553,9 @@ export default function PDFViewerDocument({
 
     void (async () => {
       try {
+        await yieldToIdle();
+        if (currentDocId !== activeDocIdRef.current) return;
+
         const outline = await pdf.getOutline().catch(() => null);
         const flatOutline = await flattenOutlineItems(outline, async dest => {
           const resolved = typeof dest === 'string' ? await pdf.getDestination(dest) : dest;
@@ -528,6 +572,9 @@ export default function PDFViewerDocument({
           const content = await page.getTextContent();
           const items = content.items.filter((item): item is TextItem => 'str' in item);
           pages.push({ pageNumber, text: normalizePageTextItems(items) });
+          if (pageNumber % 4 === 0) {
+            await yieldToMainThread();
+          }
         }
         if (currentDocId !== activeDocIdRef.current) return;
         setDocData({ file: loadedFile, pages, outline: flatOutline });
@@ -1147,39 +1194,54 @@ export default function PDFViewerDocument({
                 </Button>
               </Box>
             </Box>
-            <Box className="pdfy-scroll-region" sx={{ flex: 1, minHeight: 0, overflow: 'auto', px: 1.25, pb: 1.25 }}>
+            <Box ref={thumbnailViewportRef} className="pdfy-scroll-region" sx={{ flex: 1, minHeight: 0, overflow: 'auto', px: 1.25, pb: 1.25 }}>
               {sidebarTab === 'thumbnails' ? (
                 <Document key={getStableFileKey(file)} options={pdfDocumentOptions} file={file} loading="" error="" className="reader-thumbnails">
                   <Box sx={{ display: 'flex', flexDirection: { xs: 'row', sm: 'column' }, gap: 1.5 }}>
-                    {Array.from({ length: numPages }, (_, index) => (
-                      <Box
-                        component="button"
-                        type="button"
-                        key={index}
-                        aria-label={`Go to page ${index + 1}`}
-                        aria-current={activePage === index + 1 ? 'page' : undefined}
-                        onPointerDown={() => {
-                          skipBlurCommitRef.current = true;
-                        }}
-                        onClick={() => scrollToPage(index + 1)}
-                        sx={{
-                          p: 0.625,
-                          borderRadius: '12px',
-                          border: '2px solid',
-                          borderColor: activePage === index + 1 ? 'primary.main' : 'var(--pdfy-glass-hairline)',
-                          bgcolor: 'background.paper',
-                          color: 'text.primary',
-                          cursor: 'pointer',
-                          flexShrink: 0,
-                          boxShadow: activePage === index + 1
-                            ? 'var(--pdfy-glass-active-shadow)'
-                            : '0 2px 8px -2px rgba(15, 23, 42, 0.12)',
-                        }}
-                      >
-                        <ViewerPage pageNumber={index + 1} width={110} viewRotation={rotation} renderTextLayer={false} renderAnnotationLayer={false} />
-                        <Typography variant="caption" component="span" className="tabular-nums">Page {index + 1}</Typography>
-                      </Box>
-                    ))}
+                    {Array.from({ length: numPages }, (_, index) => {
+                      const pageNumber = index + 1;
+                      const shouldVirtualize = shouldVirtualizePdfDocument(numPages);
+                      const thumbHeight = estimatePageHeight(110, DEFAULT_PAGE_ASPECT_RATIO, rotation);
+                      return (
+                        <Box
+                          component="button"
+                          type="button"
+                          key={index}
+                          aria-label={`Go to page ${pageNumber}`}
+                          aria-current={activePage === pageNumber ? 'page' : undefined}
+                          onPointerDown={() => {
+                            skipBlurCommitRef.current = true;
+                          }}
+                          onClick={() => scrollToPage(pageNumber)}
+                          sx={{
+                            p: 0.625,
+                            borderRadius: '12px',
+                            border: '2px solid',
+                            borderColor: activePage === pageNumber ? 'primary.main' : 'var(--pdfy-glass-hairline)',
+                            bgcolor: 'background.paper',
+                            color: 'text.primary',
+                            cursor: 'pointer',
+                            flexShrink: 0,
+                            boxShadow: activePage === pageNumber
+                              ? 'var(--pdfy-glass-active-shadow)'
+                              : '0 2px 8px -2px rgba(15, 23, 42, 0.12)',
+                          }}
+                        >
+                          <LazyPDFPage
+                            virtualize={shouldVirtualize}
+                            forceMount={shouldForceMountPage(pageNumber, activePage)}
+                            estimatedWidth={110}
+                            estimatedHeight={thumbHeight}
+                            rootRef={thumbnailViewportRef}
+                            rootMargin={`${DEFAULT_TILE_OVERSCAN_PX}px ${DEFAULT_TILE_OVERSCAN_PX}px`}
+                            resetKey={rotation}
+                          >
+                            <ViewerPage pageNumber={pageNumber} width={110} viewRotation={rotation} renderTextLayer={false} renderAnnotationLayer={false} />
+                          </LazyPDFPage>
+                          <Typography variant="caption" component="span" className="tabular-nums">Page {pageNumber}</Typography>
+                        </Box>
+                      );
+                    })}
                   </Box>
                 </Document>
               ) : outlineItems.length === 0 ? (
@@ -1266,31 +1328,46 @@ export default function PDFViewerDocument({
                   mb: 3,
                 }}
               >
-                {row.map(pageNumber => (
-                  <Box
-                    id={`viewer-page-${pageNumber}`}
-                    role="group"
-                    tabIndex={-1}
-                    aria-label={`Page ${pageNumber}`}
-                    key={pageNumber}
-                    onClick={() => setActivePage(pageNumber)}
-                    sx={{
-                      width: 'max-content',
-                      boxShadow: 'var(--lg-page-shadow)',
-                      borderRadius: '3px',
-                      overflow: 'hidden',
-                      bgcolor: '#FFFFFF',
-                    }}
-                  >
-                    <ViewerPage
-                      pageNumber={pageNumber}
-                      width={computePageRenderWidth(viewportWidth, scale, row.length)}
-                      viewRotation={rotation}
-                      renderTextLayer
-                      renderAnnotationLayer
-                    />
-                  </Box>
-                ))}
+                {row.map(pageNumber => {
+                  const pageWidth = computePageRenderWidth(viewportWidth, scale, row.length);
+                  const shouldVirtualize = shouldVirtualizePdfDocument(numPages);
+                  const estimatedHeight = estimatePageHeight(pageWidth, DEFAULT_PAGE_ASPECT_RATIO, rotation);
+                  return (
+                    <Box
+                      id={`viewer-page-${pageNumber}`}
+                      role="group"
+                      tabIndex={-1}
+                      aria-label={`Page ${pageNumber}`}
+                      key={pageNumber}
+                      onClick={() => setActivePage(pageNumber)}
+                      sx={{
+                        width: 'max-content',
+                        boxShadow: 'var(--lg-page-shadow)',
+                        borderRadius: '3px',
+                        overflow: 'hidden',
+                        bgcolor: '#FFFFFF',
+                      }}
+                    >
+                      <LazyPDFPage
+                        virtualize={shouldVirtualize}
+                        forceMount={shouldForceMountPage(pageNumber, activePage, activeMatch?.pageNumber)}
+                        estimatedWidth={pageWidth}
+                        estimatedHeight={estimatedHeight}
+                        rootRef={viewport}
+                        rootMargin={`${DEFAULT_VIEWPORT_OVERSCAN_PX}px 0px`}
+                        resetKey={`${pageWidth}-${rotation}`}
+                      >
+                        <ViewerPage
+                          pageNumber={pageNumber}
+                          width={pageWidth}
+                          viewRotation={rotation}
+                          renderTextLayer
+                          renderAnnotationLayer
+                        />
+                      </LazyPDFPage>
+                    </Box>
+                  );
+                })}
               </Box>
             ))}
           </Document>

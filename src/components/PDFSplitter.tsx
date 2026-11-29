@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentProps } from 'react';
 import { Alert, Box, Button, CircularProgress, Paper, TextField, Typography } from '@mui/material';
 import {
@@ -13,6 +13,12 @@ import { PDFDocument } from 'pdf-lib';
 import { Document, Page, pdfjs } from 'react-pdf';
 import ToolIntro from './ToolIntro';
 import PDFSessionControls from './PDFSessionControls';
+import LazyPDFPage from './LazyPDFPage';
+import {
+  DEFAULT_TILE_OVERSCAN_PX,
+  estimatePageHeight,
+  shouldVirtualizePdfDocument,
+} from '../utils/pdfViewportWindow';
 import { usePDFSession, type PDFSession } from '../hooks/usePDFSession';
 import { generateSamplePDF } from '../utils/pdfSamples';
 import { pdfDocumentOptions } from '../utils/pdfRendering';
@@ -49,6 +55,92 @@ function triggerDownload(blob: Blob, filename: string) {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+interface SplitPageTileProps {
+  index: number;
+  isSelected: boolean;
+  isInteractive: boolean;
+  isExporting: boolean;
+  assignedPart?: string;
+  virtualize: boolean;
+  estimatedHeight: number;
+  onToggle: (pageIndex: number) => void;
+}
+
+const SplitPageTile = memo(function SplitPageTile({
+  index,
+  isSelected,
+  isInteractive,
+  isExporting,
+  assignedPart,
+  virtualize,
+  estimatedHeight,
+  onToggle,
+}: SplitPageTileProps) {
+  return (
+    <Box
+      component={isInteractive ? 'button' : 'div'}
+      type={isInteractive ? 'button' : undefined}
+      aria-label={isInteractive ? `Page ${index + 1}` : undefined}
+      aria-pressed={isInteractive ? isSelected : undefined}
+      disabled={isInteractive ? isExporting : undefined}
+      onClick={isInteractive ? () => onToggle(index) : undefined}
+      className={isInteractive ? 'pdfy-page-tile pdfy-card-interactive' : 'pdfy-page-tile'}
+      sx={{
+        minWidth: 0,
+        p: 1.5,
+        border: 2,
+        borderColor: isInteractive && isSelected ? 'primary.main' : 'divider',
+        borderRadius: 2,
+        bgcolor: 'background.paper',
+        boxShadow: isInteractive && isSelected ? theme => `0 0 0 1px ${theme.palette.primary.main}` : 'none',
+        color: 'text.primary',
+        cursor: isInteractive ? 'pointer' : 'default',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        gap: 1,
+      }}
+    >
+      <Typography
+        component="span"
+        className="tabular-nums"
+        sx={{
+          fontWeight: 600,
+          fontSize: '0.875rem',
+          color: isInteractive && isSelected ? 'primary.main' : 'text.primary',
+          textAlign: 'center',
+          overflowWrap: 'anywhere',
+        }}
+      >
+        {isInteractive
+          ? `Page ${index + 1} · ${isSelected ? 'Selected' : 'Not selected'}`
+          : `Page ${index + 1}${assignedPart ? ` · ${assignedPart}` : ''}`}
+      </Typography>
+      <Box
+        component="span"
+        aria-hidden="true"
+        sx={{
+          bgcolor: '#FFFFFF',
+          maxWidth: '100%',
+          overflow: 'hidden',
+          boxShadow: '0 2px 8px rgba(0, 0, 0, 0.14)',
+          '& .react-pdf__Page__canvas': { display: 'block', maxWidth: '100%', height: 'auto !important' },
+        }}
+      >
+        <LazyPDFPage
+          virtualize={virtualize}
+          forceMount={index < 6}
+          estimatedWidth={160}
+          estimatedHeight={estimatedHeight}
+          rootMargin={`${DEFAULT_TILE_OVERSCAN_PX}px 0px`}
+        >
+          <Page pageNumber={index + 1} width={160} renderTextLayer={false} renderAnnotationLayer={false} />
+        </LazyPDFPage>
+      </Box>
+    </Box>
+  );
+});
 
 export default function PDFSplitter({
   initialFile,
@@ -133,6 +225,14 @@ function SplitWorkspace({
   const [isExporting, setIsExporting] = useState(false);
   const [feedback, setFeedback] = useState<{ severity: 'success' | 'error'; message: string } | null>(null);
   const mountedRef = useRef(true);
+  const selectedRef = useRef(selected);
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
+  const shouldVirtualize = shouldVirtualizePdfDocument(pageCount);
+  const tileEstimatedHeight = estimatePageHeight(160);
+
+  useEffect(() => {
+    selectedRef.current = selected;
+  }, [selected]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -193,13 +293,18 @@ function SplitWorkspace({
     })();
   };
 
-  const select = (pages: number[]) => {
+  const select = useCallback((pages: number[]) => {
     const next = pages.toSorted((a, b) => a - b);
     setSelected(next);
     setRange(next.map(index => index + 1).join(', '));
     setRangeError('');
     setFeedback(null);
-  };
+  }, []);
+
+  const handleTogglePage = useCallback((index: number) => {
+    const current = selectedRef.current;
+    select(current.includes(index) ? current.filter(page => page !== index) : [...current, index]);
+  }, [select]);
 
   const changeRange = (value: string) => {
     setRange(value);
@@ -515,67 +620,19 @@ function SplitWorkspace({
           loading={<CircularProgress aria-label="Loading page previews" />}
           error={<Alert severity="warning">Previews could not be displayed. You can still select pages by number and download them.</Alert>}
         >
-          {Array.from({ length: pageCount }, (_, index) => {
-            const isSelected = selected.includes(index);
-            const assignedPart = pageToPartLabel.get(index);
-            const isInteractive = splitMode === 'select';
-            return (
-              <Box
-                key={index}
-                component={isInteractive ? 'button' : 'div'}
-                type={isInteractive ? 'button' : undefined}
-                aria-label={isInteractive ? `Page ${index + 1}` : undefined}
-                aria-pressed={isInteractive ? isSelected : undefined}
-                disabled={isInteractive ? isExporting : undefined}
-                onClick={isInteractive ? () => select(isSelected ? selected.filter(page => page !== index) : [...selected, index]) : undefined}
-                className={isInteractive ? 'pdfy-page-tile pdfy-card-interactive' : 'pdfy-page-tile'}
-                sx={{
-                  minWidth: 0,
-                  p: 1.5,
-                  border: 2,
-                  borderColor: isInteractive && isSelected ? 'primary.main' : 'divider',
-                  borderRadius: 2,
-                  bgcolor: 'background.paper',
-                  boxShadow: isInteractive && isSelected ? theme => `0 0 0 1px ${theme.palette.primary.main}` : 'none',
-                  color: 'text.primary',
-                  cursor: isInteractive ? 'pointer' : 'default',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  gap: 1,
-                }}
-              >
-                <Typography
-                  component="span"
-                  className="tabular-nums"
-                  sx={{
-                    fontWeight: 600,
-                    fontSize: '0.875rem',
-                    color: isInteractive && isSelected ? 'primary.main' : 'text.primary',
-                    textAlign: 'center',
-                    overflowWrap: 'anywhere',
-                  }}
-                >
-                  {isInteractive
-                    ? `Page ${index + 1} · ${isSelected ? 'Selected' : 'Not selected'}`
-                    : `Page ${index + 1}${assignedPart ? ` · ${assignedPart}` : ''}`}
-                </Typography>
-                <Box
-                  component="span"
-                  aria-hidden="true"
-                  sx={{
-                    bgcolor: '#FFFFFF',
-                    maxWidth: '100%',
-                    overflow: 'hidden',
-                    boxShadow: '0 2px 8px rgba(0, 0, 0, 0.14)',
-                    '& .react-pdf__Page__canvas': { display: 'block', maxWidth: '100%', height: 'auto !important' },
-                  }}
-                >
-                  <Page pageNumber={index + 1} width={160} renderTextLayer={false} renderAnnotationLayer={false} />
-                </Box>
-              </Box>
-            );
-          })}
+          {Array.from({ length: pageCount }, (_, index) => (
+            <SplitPageTile
+              key={index}
+              index={index}
+              isSelected={selectedSet.has(index)}
+              isInteractive={splitMode === 'select'}
+              isExporting={isExporting}
+              assignedPart={pageToPartLabel.get(index)}
+              virtualize={shouldVirtualize}
+              estimatedHeight={tileEstimatedHeight}
+              onToggle={handleTogglePage}
+            />
+          ))}
         </Document>
       </Box>
     </>
