@@ -2,11 +2,12 @@ import { Suspense, lazy, useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Typography } from '@mui/material';
 import { DescriptionOutlined, FolderOpenOutlined } from '@mui/icons-material';
 import ToolIntro from './ToolIntro';
+import ChunkErrorBoundary from './ChunkErrorBoundary';
 
 const PDFViewerDocument = lazy(() => import('./PDFViewerDocument'));
 
 function preloadViewerDocument() {
-  void import('./PDFViewerDocument');
+  void import('./PDFViewerDocument').catch(() => {});
 }
 
 interface Props {
@@ -24,18 +25,7 @@ interface Props {
   onOpenInInspect?: (file: File) => void;
 }
 
-const fileKeys = new WeakMap<File, number>();
 const validatedCounts = new WeakMap<File, number>();
-let nextFileKey = 1;
-
-function getStableFileKey(file: File): number {
-  let id = fileKeys.get(file);
-  if (id === undefined) {
-    id = nextFileKey++;
-    fileKeys.set(file, id);
-  }
-  return id;
-}
 
 export default function PDFViewer({
   activeFile: file,
@@ -53,8 +43,14 @@ export default function PDFViewer({
 }: Props) {
   const [isOpening, setIsOpening] = useState(false);
   const [error, setError] = useState('');
+  const [prevFile, setPrevFile] = useState<File | null>(file);
   const fileInput = useRef<HTMLInputElement>(null);
   const busy = useRef(false);
+
+  if (prevFile !== file) {
+    setPrevFile(file);
+    if (error) setError('');
+  }
 
   const openFile = async (getFile: () => Promise<File>) => {
     if (busy.current) return;
@@ -179,32 +175,34 @@ export default function PDFViewer({
           </Box>
         </Box>
       ) : (
-        <Suspense
-          fallback={
-            <Box sx={{ py: 6, flex: 1, display: 'grid', placeItems: 'center' }}>
-              <CircularProgress aria-label="Loading PDF viewer" />
-            </Box>
-          }
-        >
-          <PDFViewerDocument
-            key={getStableFileKey(file)}
-            file={file}
-            initialPageCount={validatedCounts.get(file)}
-            active={active}
-            isOpening={isOpening}
-            onRequestOpenFile={() => fileInput.current?.click()}
-            onReportError={setError}
-            onOpenInEditor={onOpenInEditor}
-            onOpenInForms={onOpenInForms}
-            onOpenInOrganizer={onOpenInOrganizer}
-            onOpenInSplit={onOpenInSplit}
-            onOpenInBookmarks={onOpenInBookmarks}
-            onOpenInPrint={onOpenInPrint}
-            onOpenInCompress={onOpenInCompress}
-            onOpenInCompare={onOpenInCompare}
-            onOpenInInspect={onOpenInInspect}
-          />
-        </Suspense>
+        <ChunkErrorBoundary fallbackMessage="Could not load the PDF reader. Please retry.">
+          <Suspense
+            fallback={
+              <Box role="status" sx={{ py: 6, flex: 1, display: 'grid', placeItems: 'center' }}>
+                <Typography className="sr-only">Loading PDF viewer…</Typography>
+                <CircularProgress aria-label="Loading PDF viewer" />
+              </Box>
+            }
+          >
+            <PDFViewerDocument
+              file={file}
+              initialPageCount={validatedCounts.get(file)}
+              active={active}
+              isOpening={isOpening}
+              onRequestOpenFile={() => fileInput.current?.click()}
+              onReportError={setError}
+              onOpenInEditor={onOpenInEditor}
+              onOpenInForms={onOpenInForms}
+              onOpenInOrganizer={onOpenInOrganizer}
+              onOpenInSplit={onOpenInSplit}
+              onOpenInBookmarks={onOpenInBookmarks}
+              onOpenInPrint={onOpenInPrint}
+              onOpenInCompress={onOpenInCompress}
+              onOpenInCompare={onOpenInCompare}
+              onOpenInInspect={onOpenInInspect}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
       )}
     </Box>
   );

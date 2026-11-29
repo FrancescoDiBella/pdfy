@@ -62,6 +62,18 @@ function ViewerPage({ viewRotation, ...props }: ComponentProps<typeof Page> & { 
   return <Page {...props} rotate={originalRotation === undefined ? undefined : (originalRotation + viewRotation) % 360} onLoadSuccess={page => setOriginalRotation(page.rotate)} />;
 }
 
+const fileKeys = new WeakMap<File, number>();
+let nextFileKey = 1;
+
+function getStableFileKey(file: File): number {
+  let id = fileKeys.get(file);
+  if (id === undefined) {
+    id = nextFileKey++;
+    fileKeys.set(file, id);
+  }
+  return id;
+}
+
 function clearReaderHighlights() {
   if (typeof CSS === 'undefined' || !('highlights' in CSS)) return;
   const registry = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
@@ -106,6 +118,24 @@ export default function PDFViewerDocument({
   const [extractingForFile, setExtractingForFile] = useState<File | null>(null);
   const [docData, setDocData] = useState<{ file: File; pages: ExtractedPageText[]; outline: FlattenedOutlineItem[] } | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
+  const [prevFile, setPrevFile] = useState(file);
+
+  if (prevFile !== file) {
+    setPrevFile(file);
+    setNumPages(initialPageCount);
+    setScale(1);
+    setRotation(0);
+    setActivePage(1);
+    setPageInput('1');
+    setIsEditingPage(false);
+    setFocusMode(false);
+    setMoreActionsAnchor(null);
+    setSearchOpen(false);
+    setSearchQuery('');
+    setActiveMatchIndex(0);
+    setExtractingForFile(null);
+    setStatusMessage('');
+  }
 
   const extractedPages = useMemo(() => (docData?.file === file ? docData.pages : []), [docData, file]);
   const outlineItems = useMemo(() => (docData?.file === file ? docData.outline : []), [docData, file]);
@@ -138,6 +168,13 @@ export default function PDFViewerDocument({
   useEffect(() => {
     activePageRef.current = activePage;
   });
+
+  useEffect(() => {
+    activeDocIdRef.current += 1;
+    if (viewport.current) {
+      viewport.current.scrollTop = 0;
+    }
+  }, [file]);
 
   const exitFocusMode = useCallback(() => {
     setFocusMode(false);
@@ -1112,7 +1149,7 @@ export default function PDFViewerDocument({
             </Box>
             <Box className="pdfy-scroll-region" sx={{ flex: 1, minHeight: 0, overflow: 'auto', px: 1.25, pb: 1.25 }}>
               {sidebarTab === 'thumbnails' ? (
-                <Document options={pdfDocumentOptions} file={file} loading="" error="" className="reader-thumbnails">
+                <Document key={getStableFileKey(file)} options={pdfDocumentOptions} file={file} loading="" error="" className="reader-thumbnails">
                   <Box sx={{ display: 'flex', flexDirection: { xs: 'row', sm: 'column' }, gap: 1.5 }}>
                     {Array.from({ length: numPages }, (_, index) => (
                       <Box
@@ -1214,7 +1251,7 @@ export default function PDFViewerDocument({
               aria-hidden="true"
             />
           </div>
-          <Document options={pdfDocumentOptions} file={file} onLoadSuccess={handleDocumentLoad} onLoadError={() => onReportError('This PDF could not be displayed. Try opening another PDF.')} loading={<CircularProgress aria-label="Loading PDF pages" />} error="">
+          <Document key={getStableFileKey(file)} options={pdfDocumentOptions} file={file} onLoadSuccess={handleDocumentLoad} onLoadError={() => onReportError('This PDF could not be displayed. Try opening another PDF.')} loading={<CircularProgress aria-label="Loading PDF pages" />} error="">
             {pageSpreads.map((row, rowIndex) => (
               <Box
                 key={row.join('-')}

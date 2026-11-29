@@ -202,3 +202,21 @@ for (const colorScheme of ['light', 'dark'] as const) {
     });
   }
 }
+
+test('startup does not fetch deferred PDF engine chunks until a PDF is opened', async ({ page }) => {
+  const requestedUrls: string[] = [];
+  page.on('request', request => {
+    requestedUrls.push(request.url());
+  });
+
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Read PDF', exact: true })).toBeVisible();
+
+  const eagerEngineRequests = requestedUrls.filter(url =>
+    /vendor-pdfjs|vendor-pdflib|PDFViewerDocument|pdf\.worker/.test(url),
+  );
+  expect(eagerEngineRequests, `Unexpected eager PDF chunk requests: ${eagerEngineRequests.join(', ')}`).toEqual([]);
+
+  await page.getByRole('button', { name: 'Try a sample PDF', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'PDF pages', exact: true }).locator('.react-pdf__Page__canvas').first()).toBeVisible();
+});

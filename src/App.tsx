@@ -12,6 +12,7 @@ import {
   SearchOutlined, BrightnessAutoOutlined, LightModeOutlined, DarkModeOutlined, AutoAwesomeOutlined,
 } from '@mui/icons-material';
 import PDFViewer from './components/PDFViewer';
+import ChunkErrorBoundary from './components/ChunkErrorBoundary';
 import AppearanceControl from './components/AppearanceControl';
 import CommandPalette, { type PaletteCommand } from './components/CommandPalette';
 import LiquidGlassFilters from './components/LiquidGlassFilters';
@@ -147,6 +148,7 @@ export default function App() {
   const [fileDragActive, setFileDragActive] = useState(false);
   const [dropNotice, setDropNotice] = useState<{ severity: 'error' | 'warning' | 'info'; message: string } | null>(null);
   const dragDepthRef = useRef(0);
+  const inFlightSampleRef = useRef(false);
   const mergeDropHandlerRef = useRef<((files: File[]) => void) | null>(null);
   const convertDropHandlerRef = useRef<((files: File[]) => void) | null>(null);
   const pendingConvertDropsRef = useRef<File[][]>([]);
@@ -309,20 +311,27 @@ export default function App() {
       }
 
       const candidate = pdfFiles[0];
-      const { preparePDFs } = await import('./utils/pdfMerge');
-      const { accepted } = await preparePDFs([candidate]);
-      if (!accepted.length) {
+      try {
+        const { preparePDFs } = await import('./utils/pdfMerge');
+        const { accepted } = await preparePDFs([candidate]);
+        if (!accepted.length) {
+          setDropNotice({
+            severity: 'error',
+            message: `Could not open “${candidate.name}”. Choose a readable PDF with at least one page and no password protection.`,
+          });
+          return;
+        }
+
+        const targetMode: HandoffMode = viewModeRef.current === 'merge'
+          ? 'view'
+          : viewModeRef.current;
+        openInToolRef.current(targetMode, accepted[0].file);
+      } catch {
         setDropNotice({
           severity: 'error',
-          message: `Could not open “${candidate.name}”. Choose a readable PDF with at least one page and no password protection.`,
+          message: `Could not open “${candidate.name}”. Please try again.`,
         });
-        return;
       }
-
-      const targetMode: HandoffMode = viewModeRef.current === 'merge'
-        ? 'view'
-        : viewModeRef.current;
-      openInToolRef.current(targetMode, accepted[0].file);
     };
 
     window.addEventListener('dragenter', onDragEnter);
@@ -444,9 +453,20 @@ export default function App() {
         keywords: ['sample', 'demo', 'example', 'executive', 'brief', 'read'],
         icon: <AutoAwesomeOutlined />,
         onSelect: () => {
-          void import('./utils/pdfSamples').then(({ generateSamplePDF }) =>
-            generateSamplePDF('executive-brief').then(sample => openInToolRef.current('view', sample)),
-          );
+          if (inFlightSampleRef.current) return;
+          inFlightSampleRef.current = true;
+          void import('./utils/pdfSamples')
+            .then(({ generateSamplePDF }) => generateSamplePDF('executive-brief'))
+            .then(sample => openInToolRef.current('view', sample))
+            .catch(() => {
+              setDropNotice({
+                severity: 'error',
+                message: 'Could not load the sample PDF. Please try again.',
+              });
+            })
+            .finally(() => {
+              inFlightSampleRef.current = false;
+            });
         },
       },
     ];
@@ -838,9 +858,11 @@ export default function App() {
                       ...(isEdit ? { overflow: 'hidden', '&:focus-visible': { outlineOffset: '-3px' } } : undefined),
                     }}
                   >
-                    <Suspense fallback={<Box sx={{ py: 6, flex: 1, display: 'grid', placeItems: 'center' }}>{isEdit && <Typography className="sr-only" variant="h1">Edit PDF</Typography>}<CircularProgress aria-label={`Loading ${item.label}`} /></Box>}>
-                      {content}
-                    </Suspense>
+                    <ChunkErrorBoundary fallbackMessage={`Could not load ${item.label}. Please retry.`}>
+                      <Suspense fallback={<Box sx={{ py: 6, flex: 1, display: 'grid', placeItems: 'center' }}>{isEdit && <Typography className="sr-only" variant="h1">Edit PDF</Typography>}<CircularProgress aria-label={`Loading ${item.label}`} /></Box>}>
+                        {content}
+                      </Suspense>
+                    </ChunkErrorBoundary>
                   </Box>
                 );
               })}
