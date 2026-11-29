@@ -109,3 +109,102 @@ for (const colorScheme of ['light', 'dark'] as const) {
     });
   }
 }
+
+test('Read tracks active page on scroll and supports Prev/Next and direct page jump controls', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await page.goto('/');
+  await dismissOfflineNotice(page);
+
+  await page.getByLabel('PDF to read').setInputFiles(await multiPagePDF(5));
+  const pagesRegion = page.getByRole('region', { name: 'PDF pages', exact: true });
+  await expect(pagesRegion.locator('.react-pdf__Page__canvas')).toHaveCount(5);
+
+  const prevBtn = page.getByRole('button', { name: 'Previous page', exact: true });
+  const nextBtn = page.getByRole('button', { name: 'Next page', exact: true });
+  const pageInput = page.getByRole('textbox', { name: 'Current page', exact: true });
+
+  await expect(prevBtn).toBeDisabled();
+  await expect(nextBtn).toBeEnabled();
+  await expect(pageInput).toHaveValue('1');
+
+  // Open thumbnails sidebar and verify aria-current tracks active page
+  await page.getByRole('button', { name: 'Page thumbnails', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Go to page 1', exact: true })).toHaveAttribute('aria-current', 'page');
+
+  // Scroll down inside the PDF pages region so page 3 is the most visible page
+  await pagesRegion.evaluate(el => {
+    const p3 = document.getElementById('viewer-page-3');
+    if (!p3) throw new Error('Page 3 missing');
+    const delta = p3.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    el.scrollTop += delta;
+  });
+  await expect(pageInput).toHaveValue('3');
+  await expect(page.getByRole('button', { name: 'Go to page 3', exact: true })).toHaveAttribute('aria-current', 'page');
+
+  // Focus Current page without editing, scroll to page 2, then blur: must stay on page 2
+  await pageInput.focus();
+  await pagesRegion.evaluate(el => {
+    const p2 = document.getElementById('viewer-page-2');
+    if (!p2) throw new Error('Page 2 missing');
+    el.scrollTop += p2.getBoundingClientRect().top - el.getBoundingClientRect().top;
+  });
+  await expect(pageInput).toHaveValue('2');
+  await pageInput.blur();
+  await expect(pageInput).toHaveValue('2');
+
+  // Typing an unsubmitted edit then clicking Next page advances from active page (2 -> 3), not from stale edit
+  await pageInput.fill('5');
+  await nextBtn.click();
+  await expect(pageInput).toHaveValue('3');
+
+  // Next / Previous page buttons update active page and scroll viewport
+  await nextBtn.click();
+  await expect(pageInput).toHaveValue('4');
+  await expect.poll(async () => page.evaluate(() => {
+    const vp = document.querySelector('[aria-label="PDF pages"]');
+    const p4 = document.getElementById('viewer-page-4');
+    return vp && p4 ? Math.abs(p4.getBoundingClientRect().top - vp.getBoundingClientRect().top) : 999;
+  })).toBeLessThan(40);
+
+  // Reaching page 5 via focused Next button preserves focus inside Page navigation
+  await nextBtn.focus();
+  await nextBtn.click();
+  await expect(pageInput).toHaveValue('5');
+  await expect(nextBtn).toBeDisabled();
+  await expect(prevBtn).toBeFocused();
+
+  await prevBtn.click();
+  await expect(pageInput).toHaveValue('4');
+
+  // Direct page jump with Enter, immediate follow-up typing while focused, clamping, and Escape revert
+  await pageInput.fill('99');
+  await pageInput.press('Enter');
+  await expect(pageInput).toHaveValue('5');
+  await expect(nextBtn).toBeDisabled();
+
+  await pageInput.fill('2');
+  await expect(pageInput).toHaveValue('2');
+  await pageInput.press('Enter');
+  await expect(pageInput).toHaveValue('2');
+  await expect.poll(async () => page.evaluate(() => {
+    const vp = document.querySelector('[aria-label="PDF pages"]');
+    const p2 = document.getElementById('viewer-page-2');
+    return vp && p2 ? Math.abs(p2.getBoundingClientRect().top - vp.getBoundingClientRect().top) : 999;
+  })).toBeLessThan(40);
+
+  await pageInput.fill('invalid');
+  await pageInput.press('Escape');
+  await expect(pageInput).toHaveValue('2');
+
+  await expectAccessible(page);
+
+  await page.setViewportSize({ width: 320, height: 740 });
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+  await expectAccessible(page);
+
+  // Single-page PDF hides Page navigation group
+  await page.getByLabel('PDF to read').setInputFiles(await multiPagePDF(1));
+  await expect(pagesRegion.locator('.react-pdf__Page__canvas')).toHaveCount(1);
+  await expect(page.getByRole('group', { name: 'Page navigation', exact: true })).toHaveCount(0);
+});

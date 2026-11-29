@@ -9,7 +9,7 @@ import {
   DashboardCustomizeOutlined, DescriptionOutlined, PrintOutlined, CompressOutlined, CompareArrowsOutlined,
   AssignmentOutlined, CallSplit, BookmarksOutlined, InfoOutlined,
   SearchOutlined, TocOutlined, KeyboardArrowUp, KeyboardArrowDown, Close, ContentCopy, DownloadOutlined,
-  MenuBookOutlined, FullscreenOutlined, FullscreenExitOutlined, MoreHoriz,
+  MenuBookOutlined, FullscreenOutlined, FullscreenExitOutlined, MoreHoriz, NavigateBefore, NavigateNext,
 } from '@mui/icons-material';
 import { Document, Page, pdfjs } from 'react-pdf';
 import type { TextItem } from 'pdfjs-dist/types/src/display/api';
@@ -30,7 +30,10 @@ import {
   buildPageSpreads,
   computePageRenderWidth,
   computeScrollProgress,
+  findMostVisiblePage,
+  parsePageJumpInput,
   SPREAD_MIN_VIEWPORT_WIDTH,
+  type PageVerticalBounds,
   type ReaderLayoutMode,
 } from '../utils/pdfReaderLayout';
 import ToolIntro from './ToolIntro';
@@ -98,6 +101,8 @@ export default function PDFViewer({
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<'thumbnails' | 'outline'>('thumbnails');
   const [activePage, setActivePage] = useState(1);
+  const [pageInput, setPageInput] = useState('1');
+  const [isEditingPage, setIsEditingPage] = useState(false);
   const [spreadMode, setSpreadMode] = useState<ReaderLayoutMode>('single');
   const [focusMode, setFocusMode] = useState(false);
   const [moreActionsAnchor, setMoreActionsAnchor] = useState<HTMLElement | null>(null);
@@ -133,6 +138,18 @@ export default function PDFViewer({
   const wasFocusActiveRef = useRef(false);
   const busy = useRef(false);
   const activeDocIdRef = useRef(0);
+  const activePageRef = useRef(activePage);
+  const suppressScrollSyncRef = useRef(false);
+  const scrollSyncTokenRef = useRef(0);
+  const scrollUnblockRafsRef = useRef<[number, number]>([0, 0]);
+  const skipBlurCommitRef = useRef(false);
+  const prevPageButtonRef = useRef<HTMLButtonElement>(null);
+  const nextPageButtonRef = useRef<HTMLButtonElement>(null);
+  const displayedPageInput = isEditingPage ? pageInput : String(activePage);
+
+  useEffect(() => {
+    activePageRef.current = activePage;
+  });
 
   const exitFocusMode = useCallback(() => {
     setFocusMode(false);
@@ -199,6 +216,71 @@ export default function PDFViewer({
   }, [file, numPages, effectiveSpreadMode, isFocusActive]);
 
   useEffect(() => {
+    const container = viewport.current;
+    if (!active || !container || !file || numPages <= 0) return;
+
+    let rafId = 0;
+    const syncActivePage = () => {
+      rafId = 0;
+      if (suppressScrollSyncRef.current) return;
+      const containerRect = container.getBoundingClientRect();
+      if (containerRect.width === 0 && containerRect.height === 0) return;
+      const pages: PageVerticalBounds[] = [];
+      for (let pageNumber = 1; pageNumber <= numPages; pageNumber++) {
+        const el = container.querySelector<HTMLElement>(`[id="viewer-page-${pageNumber}"]`);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        pages.push({
+          pageNumber,
+          top: rect.top - containerRect.top,
+          bottom: rect.bottom - containerRect.top,
+        });
+      }
+      if (!pages.length) return;
+      const isScrollableContainer = container.scrollHeight > container.clientHeight + 1;
+      const visibleTop = isScrollableContainer ? 0 : Math.max(0, -containerRect.top);
+      const visibleBottom = isScrollableContainer
+        ? container.clientHeight
+        : Math.min(containerRect.height, window.innerHeight - containerRect.top);
+      const nextPage = findMostVisiblePage(pages, visibleTop, visibleBottom - visibleTop, activePageRef.current);
+      if (nextPage !== activePageRef.current) {
+        setActivePage(nextPage);
+      }
+    };
+
+    const scheduleSync = () => {
+      if (rafId !== 0) return;
+      rafId = window.requestAnimationFrame(syncActivePage);
+    };
+
+    const releaseSuppressionOnUserScroll = () => {
+      if (suppressScrollSyncRef.current) {
+        suppressScrollSyncRef.current = false;
+        scrollSyncTokenRef.current += 1;
+      }
+    };
+
+    scheduleSync();
+    const mainContainer = container.closest('main');
+    const resizeObserver = new ResizeObserver(scheduleSync);
+    resizeObserver.observe(container);
+    container.addEventListener('scroll', scheduleSync, { passive: true });
+    container.addEventListener('wheel', releaseSuppressionOnUserScroll, { passive: true });
+    container.addEventListener('touchstart', releaseSuppressionOnUserScroll, { passive: true });
+    container.addEventListener('pointerdown', releaseSuppressionOnUserScroll, { passive: true });
+    mainContainer?.addEventListener('scroll', scheduleSync, { passive: true });
+    return () => {
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      resizeObserver.disconnect();
+      container.removeEventListener('scroll', scheduleSync);
+      container.removeEventListener('wheel', releaseSuppressionOnUserScroll);
+      container.removeEventListener('touchstart', releaseSuppressionOnUserScroll);
+      container.removeEventListener('pointerdown', releaseSuppressionOnUserScroll);
+      mainContainer?.removeEventListener('scroll', scheduleSync);
+    };
+  }, [active, file, numPages, effectiveSpreadMode, isFocusActive, scale, rotation]);
+
+  useEffect(() => {
     if (!viewport.current) return;
     const observer = new ResizeObserver(entries => {
       const width = entries[0]?.contentRect.width;
@@ -211,17 +293,58 @@ export default function PDFViewer({
   useEffect(() => {
     clearReaderHighlights();
     activeDocIdRef.current += 1;
+    suppressScrollSyncRef.current = false;
+    scrollSyncTokenRef.current += 1;
+    const [raf1, raf2] = scrollUnblockRafsRef.current;
+    if (raf1) window.cancelAnimationFrame(raf1);
+    if (raf2) window.cancelAnimationFrame(raf2);
+    scrollUnblockRafsRef.current = [0, 0];
+    if (viewport.current) viewport.current.scrollTop = 0;
     return () => {
       clearReaderHighlights();
+      const [pending1, pending2] = scrollUnblockRafsRef.current;
+      if (pending1) window.cancelAnimationFrame(pending1);
+      if (pending2) window.cancelAnimationFrame(pending2);
+      scrollUnblockRafsRef.current = [0, 0];
     };
   }, [file]);
 
   const scrollToPage = useCallback((page: number, focusTarget = true) => {
+    const [prev1, prev2] = scrollUnblockRafsRef.current;
+    if (prev1) window.cancelAnimationFrame(prev1);
+    if (prev2) window.cancelAnimationFrame(prev2);
+    const token = ++scrollSyncTokenRef.current;
+    suppressScrollSyncRef.current = true;
     setActivePage(page);
-    const target = document.getElementById(`viewer-page-${page}`);
+    const container = viewport.current;
+    const target = container?.querySelector<HTMLElement>(`[id="viewer-page-${page}"]`) ?? document.getElementById(`viewer-page-${page}`);
     target?.scrollIntoView({ block: 'start', behavior: 'instant' });
     if (focusTarget) target?.focus({ preventScroll: true });
+    const raf1 = window.requestAnimationFrame(() => {
+      const raf2 = window.requestAnimationFrame(() => {
+        if (scrollSyncTokenRef.current === token) {
+          suppressScrollSyncRef.current = false;
+          scrollUnblockRafsRef.current = [0, 0];
+        }
+      });
+      scrollUnblockRafsRef.current = [0, raf2];
+    });
+    scrollUnblockRafsRef.current = [raf1, 0];
   }, []);
+
+  const jumpToPageAndAnnounce = useCallback((page: number) => {
+    scrollToPage(page, false);
+    setStatusMessage(`Page ${page} of ${numPages}.`);
+  }, [numPages, scrollToPage]);
+
+  const commitPageJump = useCallback(() => {
+    if (!isEditingPage) return;
+    const parsed = parsePageJumpInput(pageInput, numPages);
+    setIsEditingPage(false);
+    if (parsed !== null) {
+      jumpToPageAndAnnounce(parsed);
+    }
+  }, [isEditingPage, pageInput, numPages, jumpToPageAndAnnounce]);
 
   const searchMatches = useMemo(
     () => searchDocumentPages(extractedPages, searchQuery),
@@ -439,6 +562,8 @@ export default function PDFViewer({
       }
       setNumPages(accepted[0].pageCount);
       setActivePage(1);
+      setPageInput('1');
+      setIsEditingPage(false);
       setRotation(0);
       setScale(1);
       setFocusMode(false);
@@ -669,6 +794,7 @@ export default function PDFViewer({
                   alignItems: 'center',
                   gap: 0.25,
                   width: compactToolbar ? '100%' : 'auto',
+                  py: 0.5,
                   flexWrap: compactToolbar ? 'nowrap' : 'wrap',
                   overflowX: compactToolbar ? 'auto' : 'visible',
                   scrollbarWidth: 'none',
@@ -799,12 +925,136 @@ export default function PDFViewer({
                     <FullscreenOutlined />
                   </IconButton>
                 </Tooltip>
+                {numPages > 1 && (
+                  <Box
+                    role="group"
+                    aria-label="Page navigation"
+                    className="lg-segmented"
+                    sx={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0, mx: 0.375, pr: 0.25 }}
+                  >
+                    <Tooltip title="Previous page">
+                      <span>
+                        <IconButton
+                          ref={prevPageButtonRef}
+                          aria-label="Previous page"
+                          size="small"
+                          disabled={activePage <= 1}
+                          onPointerDown={() => {
+                            skipBlurCommitRef.current = true;
+                          }}
+                          onClick={() => {
+                            const nextPage = Math.max(1, activePage - 1);
+                            const wasFocused = document.activeElement === prevPageButtonRef.current;
+                            setIsEditingPage(false);
+                            jumpToPageAndAnnounce(nextPage);
+                            if (wasFocused && nextPage <= 1) {
+                              requestAnimationFrame(() => nextPageButtonRef.current?.focus());
+                            }
+                          }}
+                          sx={{ minWidth: 36, minHeight: 36, '@media (pointer: coarse)': { minWidth: 44, minHeight: 44 } }}
+                        >
+                          <NavigateBefore fontSize="small" />
+                        </IconButton>
+                      </span>
+                    </Tooltip>
+                    <Box
+                      component="input"
+                      type="text"
+                      inputMode="numeric"
+                      aria-label="Current page"
+                      value={displayedPageInput}
+                      onFocus={event => {
+                        skipBlurCommitRef.current = false;
+                        setPageInput(String(activePage));
+                        setIsEditingPage(false);
+                        event.currentTarget.select();
+                      }}
+                      onChange={event => {
+                        setPageInput(event.target.value);
+                        setIsEditingPage(true);
+                      }}
+                      onBlur={() => {
+                        if (skipBlurCommitRef.current) {
+                          skipBlurCommitRef.current = false;
+                          setIsEditingPage(false);
+                          return;
+                        }
+                        commitPageJump();
+                      }}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          commitPageJump();
+                        } else if (event.key === 'Escape') {
+                          event.preventDefault();
+                          skipBlurCommitRef.current = true;
+                          setPageInput(String(activePage));
+                          setIsEditingPage(false);
+                          event.currentTarget.blur();
+                        }
+                      }}
+                      className="tabular-nums"
+                      sx={{
+                        width: `${Math.max(2.8, String(numPages).length + 1.5)}ch`,
+                        minWidth: 36,
+                        minHeight: 32,
+                        px: 0.5,
+                        py: 0.25,
+                        border: '1px solid',
+                        borderColor: 'text.secondary',
+                        borderRadius: '8px',
+                        bgcolor: 'background.paper',
+                        color: 'text.primary',
+                        font: 'inherit',
+                        fontSize: '0.8125rem',
+                        fontWeight: 600,
+                        textAlign: 'center',
+                        outlineOffset: '2px',
+                        '@media (pointer: coarse)': { minHeight: 44 },
+                        '@media (forced-colors: active)': { borderColor: 'CanvasText' },
+                      }}
+                    />
+                    <Typography
+                      variant="caption"
+                      className="tabular-nums"
+                      sx={{ px: 0.5, fontWeight: 600, color: 'text.secondary', whiteSpace: 'nowrap', userSelect: 'none' }}
+                    >
+                      / {numPages}
+                    </Typography>
+                    <Tooltip title="Next page">
+                      <span>
+                        <IconButton
+                          ref={nextPageButtonRef}
+                          aria-label="Next page"
+                          size="small"
+                          disabled={activePage >= numPages}
+                          onPointerDown={() => {
+                            skipBlurCommitRef.current = true;
+                          }}
+                          onClick={() => {
+                            const nextPage = Math.min(numPages, activePage + 1);
+                            const wasFocused = document.activeElement === nextPageButtonRef.current;
+                            setIsEditingPage(false);
+                            jumpToPageAndAnnounce(nextPage);
+                            if (wasFocused && nextPage >= numPages) {
+                              requestAnimationFrame(() => prevPageButtonRef.current?.focus());
+                            }
+                          }}
+                          sx={{ minWidth: 36, minHeight: 36, '@media (pointer: coarse)': { minWidth: 44, minHeight: 44 } }}
+                        >
+                          <NavigateNext fontSize="small" />
+                        </IconButton>
+                      </span>
+                    </Tooltip>
+                  </Box>
+                )}
               </Box>
               <Box
                 sx={{
                   display: 'flex',
                   gap: 0.75,
                   width: compactToolbar ? '100%' : 'auto',
+                  py: 0.5,
                   flexWrap: compactToolbar ? 'nowrap' : 'wrap',
                   overflowX: compactToolbar ? 'auto' : 'visible',
                   pr: compactToolbar ? 2 : 0,
@@ -982,6 +1232,9 @@ export default function PDFViewer({
                             key={index}
                             aria-label={`Go to page ${index + 1}`}
                             aria-current={activePage === index + 1 ? 'page' : undefined}
+                            onPointerDown={() => {
+                              skipBlurCommitRef.current = true;
+                            }}
                             onClick={() => scrollToPage(index + 1)}
                             sx={{
                               p: 0.625,
@@ -1014,6 +1267,9 @@ export default function PDFViewer({
                           <Button
                             size="small"
                             disabled={item.pageNumber === null}
+                            onPointerDown={() => {
+                              skipBlurCommitRef.current = true;
+                            }}
                             onClick={() => item.pageNumber !== null && scrollToPage(item.pageNumber)}
                             sx={{
                               width: '100%',
