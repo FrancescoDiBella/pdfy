@@ -229,4 +229,9 @@ test('Read virtualizes far off-screen pages in multi-page PDFs while keeping dir
 
   const jumpedCanvasCount = await pagesRegion.locator('.react-pdf__Page__canvas').count();
   expect(jumpedCanvasCount).toBeLessThan(12);
+
+  await page.getByRole('button', { name: 'Page thumbnails', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Go to page 20', exact: true })).toHaveAttribute('aria-current', 'page');
+  const thumbCanvasCount = await page.locator('.reader-thumbnails .react-pdf__Page__canvas').count();
+  expect(thumbCanvasCount).toBeLessThan(16);
 });

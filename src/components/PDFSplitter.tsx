@@ -295,6 +295,7 @@ function SplitWorkspace({
 
   const select = useCallback((pages: number[]) => {
     const next = pages.toSorted((a, b) => a - b);
+    selectedRef.current = next;
     setSelected(next);
     setRange(next.map(index => index + 1).join(', '));
     setRangeError('');
@@ -310,7 +311,9 @@ function SplitWorkspace({
     setRange(value);
     setFeedback(null);
     try {
-      setSelected(parsePageRange(value, pageCount));
+      const next = parsePageRange(value, pageCount);
+      selectedRef.current = next;
+      setSelected(next);
       setRangeError('');
     } catch (error) {
       setRangeError((error as Error).message);

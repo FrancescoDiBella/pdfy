@@ -5,6 +5,7 @@ import { DEFAULT_VIEWPORT_OVERSCAN_PX } from '../utils/pdfViewportWindow';
 export interface LazyPDFPageProps {
   virtualize: boolean;
   forceMount?: boolean;
+  fillContainer?: boolean;
   estimatedWidth: number;
   estimatedHeight: number;
   rootRef?: RefObject<Element | null>;
@@ -17,6 +18,7 @@ export interface LazyPDFPageProps {
 export default function LazyPDFPage({
   virtualize,
   forceMount = false,
+  fillContainer = false,
   estimatedWidth,
   estimatedHeight,
   rootRef,
@@ -26,6 +28,7 @@ export default function LazyPDFPage({
   sx,
 }: LazyPDFPageProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const [isNearViewport, setIsNearViewport] = useState(() => Boolean(forceMount));
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
   const [prevResetKey, setPrevResetKey] = useState(resetKey);
@@ -46,7 +49,9 @@ export default function LazyPDFPage({
     if (!node) return;
     if (typeof IntersectionObserver === 'undefined') return;
 
-    const root = rootRef?.current ?? null;
+    const root = rootRef !== undefined
+      ? rootRef.current
+      : node.closest<HTMLElement>('.pdfy-scroll-region, main');
     const observer = new IntersectionObserver(
       entries => {
         for (const entry of entries) {
@@ -60,9 +65,9 @@ export default function LazyPDFPage({
   }, [virtualize, rootRef, rootMargin]);
 
   useEffect(() => {
-    if (!virtualize || !shouldMount) return;
-    const node = containerRef.current;
-    if (!node || typeof ResizeObserver === 'undefined') return;
+    if (!virtualize || fillContainer || !shouldMount) return;
+    const contentNode = contentRef.current;
+    if (!contentNode || typeof ResizeObserver === 'undefined') return;
 
     const observer = new ResizeObserver(entries => {
       for (const entry of entries) {
@@ -72,27 +77,42 @@ export default function LazyPDFPage({
         }
       }
     });
-    observer.observe(node);
+    observer.observe(contentNode);
     return () => observer.disconnect();
-  }, [virtualize, shouldMount]);
+  }, [virtualize, fillContainer, shouldMount]);
 
   if (!virtualize) {
     return <>{children}</>;
+  }
+
+  if (fillContainer) {
+    return (
+      <Box
+        ref={containerRef}
+        sx={[
+          { width: '100%', height: '100%' },
+          ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
+        ]}
+      >
+        {shouldMount ? children : <Box aria-hidden="true" sx={{ width: '100%', height: '100%' }} />}
+      </Box>
+    );
   }
 
   return (
     <Box
       ref={containerRef}
       sx={[
-        {
-          width: estimatedWidth,
-          minHeight: reservedHeight,
-        },
+        shouldMount
+          ? { width: estimatedWidth }
+          : { width: estimatedWidth, height: reservedHeight },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
       {shouldMount ? (
-        children
+        <Box ref={contentRef} sx={{ width: estimatedWidth }}>
+          {children}
+        </Box>
       ) : (
         <Box
           aria-hidden="true"

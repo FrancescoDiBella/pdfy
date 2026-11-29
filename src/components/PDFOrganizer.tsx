@@ -747,10 +747,11 @@ function OrganizerWorkspace({
                 <LazyPDFPage
                   virtualize={shouldVirtualizePdfDocument(pageConfigs.length)}
                   forceMount={index < 6}
+                  fillContainer
                   estimatedWidth={180}
                   estimatedHeight={estimatePageHeight(180)}
                   rootMargin={`${DEFAULT_TILE_OVERSCAN_PX}px 0px`}
-                  sx={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                  sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                 >
                   <Page pageNumber={page.originalIndex + 1} width={180} renderTextLayer={false} renderAnnotationLayer={false} />
                 </LazyPDFPage>

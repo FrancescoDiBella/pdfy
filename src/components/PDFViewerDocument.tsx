@@ -196,13 +196,6 @@ export default function PDFViewerDocument({
     activePageRef.current = activePage;
   });
 
-  useEffect(() => {
-    activeDocIdRef.current += 1;
-    if (viewport.current) {
-      viewport.current.scrollTop = 0;
-    }
-  }, [file]);
-
   const exitFocusMode = useCallback(() => {
     setFocusMode(false);
     if (document.fullscreenElement && document.exitFullscreen) {
@@ -333,16 +326,6 @@ export default function PDFViewerDocument({
   }, [active, file, numPages, effectiveSpreadMode, isFocusActive, scale, rotation]);
 
   useEffect(() => {
-    if (!viewport.current) return;
-    const observer = new ResizeObserver(entries => {
-      const width = entries[0]?.contentRect.width;
-      if (width > 0) setViewportWidth(width);
-    });
-    observer.observe(viewport.current);
-    return () => observer.disconnect();
-  }, [file]);
-
-  useEffect(() => {
     clearReaderHighlights();
     activeDocIdRef.current += 1;
     suppressScrollSyncRef.current = false;
@@ -353,6 +336,7 @@ export default function PDFViewerDocument({
     scrollUnblockRafsRef.current = [0, 0];
     if (viewport.current) viewport.current.scrollTop = 0;
     return () => {
+      activeDocIdRef.current += 1;
       clearReaderHighlights();
       const [pending1, pending2] = scrollUnblockRafsRef.current;
       if (pending1) window.cancelAnimationFrame(pending1);
@@ -368,11 +352,15 @@ export default function PDFViewerDocument({
     const token = ++scrollSyncTokenRef.current;
     suppressScrollSyncRef.current = true;
     setActivePage(page);
-    const container = viewport.current;
-    const target = container?.querySelector<HTMLElement>(`[id="viewer-page-${page}"]`) ?? document.getElementById(`viewer-page-${page}`);
+    const getTarget = () =>
+      viewport.current?.querySelector<HTMLElement>(`[id="viewer-page-${page}"]`)
+      ?? document.getElementById(`viewer-page-${page}`);
+    const target = getTarget();
     target?.scrollIntoView({ block: 'start', behavior: 'instant' });
     if (focusTarget) target?.focus({ preventScroll: true });
     const raf1 = window.requestAnimationFrame(() => {
+      if (scrollSyncTokenRef.current !== token) return;
+      getTarget()?.scrollIntoView({ block: 'start', behavior: 'instant' });
       const raf2 = window.requestAnimationFrame(() => {
         if (scrollSyncTokenRef.current === token) {
           suppressScrollSyncRef.current = false;
@@ -383,6 +371,23 @@ export default function PDFViewerDocument({
     });
     scrollUnblockRafsRef.current = [raf1, 0];
   }, []);
+
+  useEffect(() => {
+    if (!viewport.current) return;
+    let prevWidth = 0;
+    const observer = new ResizeObserver(entries => {
+      const width = entries[0]?.contentRect.width;
+      if (width > 0) {
+        if (prevWidth > 0 && Math.abs(prevWidth - width) > 4 && activePageRef.current > 1) {
+          scrollToPage(activePageRef.current, false);
+        }
+        prevWidth = width;
+        setViewportWidth(width);
+      }
+    });
+    observer.observe(viewport.current);
+    return () => observer.disconnect();
+  }, [file, scrollToPage]);
 
   const jumpToPageAndAnnounce = useCallback((page: number) => {
     scrollToPage(page, false);
