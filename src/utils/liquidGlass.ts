@@ -80,6 +80,13 @@ function encodeSignedChannel(normalized: number): number {
   return Math.max(0, Math.min(255, 128 + delta));
 }
 
+const NEUTRAL_RGBA_U32 = new Uint32Array(new Uint8Array([128, 128, 128, 255]).buffer)[0];
+
+export interface RenderedPreset {
+  preset: LiquidGlassPreset;
+  href: string;
+}
+
 /**
  * Computes an RGBA displacement field (R = X, G = Y, neutral 128) for an
  * analytical Rounded-Rectangle SDF with a C3-smooth Convex-Squircle bevel
@@ -97,19 +104,14 @@ export function computeBezelDisplacementField(
 ): Uint8ClampedArray {
   const width = Math.max(1, Math.floor(w));
   const height = Math.max(1, Math.floor(h));
+  const pixelCount = width * height;
   const radius = Math.max(0, Math.min(r, width / 2, height / 2));
   const bezelWidth = Math.max(0, bezel);
   const refractiveIndex = Math.max(1.01, ior);
-  const data = new Uint8ClampedArray(width * height * 4);
+  const data = new Uint8ClampedArray(pixelCount * 4);
+  new Uint32Array(data.buffer).fill(NEUTRAL_RGBA_U32);
 
   if (bezelWidth <= 0) {
-    for (let i = 0; i < width * height; i++) {
-      const p = i * 4;
-      data[p] = 128;
-      data[p + 1] = 128;
-      data[p + 2] = 128;
-      data[p + 3] = 255;
-    }
     return data;
   }
 
@@ -118,26 +120,36 @@ export function computeBezelDisplacementField(
   const bx = Math.max(0, hx - radius);
   const by = Math.max(0, hy - radius);
 
-  const vec = new Float32Array(width * height * 2);
+  const vec = new Float32Array(pixelCount * 2);
+  const activeIndices = new Int32Array(pixelCount);
+  let activeCount = 0;
   let maxMag = 1e-6;
 
   for (let y = 0; y < height; y++) {
+    const py = y + 0.5 - hy;
+    const qy = Math.abs(py) - by;
+    const qyPos = qy > 0 ? qy : 0;
+    const qyPosSq = qyPos * qyPos;
+    const rowOffset = y * width;
+
     for (let x = 0; x < width; x++) {
       const px = x + 0.5 - hx;
-      const py = y + 0.5 - hy;
       const qx = Math.abs(px) - bx;
-      const qy = Math.abs(py) - by;
-      const sdf = Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - radius;
+      const qxPos = qx > 0 ? qx : 0;
+      const outerDist = qxPos > 0 || qyPos > 0 ? Math.sqrt(qxPos * qxPos + qyPosSq) : 0;
+      const maxQ = qx > qy ? qx : qy;
+      const sdf = outerDist + (maxQ < 0 ? maxQ : 0) - radius;
 
       if (sdf <= 0 && sdf > -bezelWidth) {
         const t = Math.max(0.02, Math.min(1, -sdf / bezelWidth));
         const u = 1 - t;
-        const u4 = u * u * u * u;
-        const oneMinusU4 = Math.max(1e-5, 1 - u4);
+        const u2 = u * u;
+        const oneMinusU4 = Math.max(1e-5, 1 - u2 * u2);
 
         // Convex squircle profile h(t) = (1 - (1 - t)^4)^(1/4): C3-smooth at inner rim (t = 1).
-        const hVal = Math.pow(oneMinusU4, 0.25);
-        const slope = Math.min(6.0, (u * u * u) / Math.pow(oneMinusU4, 0.75));
+        const sqrtOneMinusU4 = Math.sqrt(oneMinusU4);
+        const hVal = Math.sqrt(sqrtOneMinusU4);
+        const slope = Math.min(6.0, (u2 * u) / (sqrtOneMinusU4 * hVal));
 
         // Snell's Law angular deviation.
         const theta1 = Math.atan(slope);
@@ -149,7 +161,7 @@ export function computeBezelDisplacementField(
         let nx = 0;
         let ny = 0;
         if (qx > 0 && qy > 0) {
-          const len = Math.hypot(qx, qy) || 1;
+          const len = Math.sqrt(qx * qx + qy * qy) || 1;
           nx = (qx / len) * Math.sign(px);
           ny = (qy / len) * Math.sign(py);
         } else if (qx > qy) {
@@ -162,9 +174,11 @@ export function computeBezelDisplacementField(
         }
 
         // Negative normal pulls interior outward => convex magnifying bezel.
-        const idx2 = (y * width + x) * 2;
+        const pixelIndex = rowOffset + x;
+        const idx2 = pixelIndex * 2;
         vec[idx2] = -nx * mag;
         vec[idx2 + 1] = -ny * mag;
+        activeIndices[activeCount++] = pixelIndex;
         if (mag > maxMag) {
           maxMag = mag;
         }
@@ -172,14 +186,13 @@ export function computeBezelDisplacementField(
     }
   }
 
-  for (let i = 0; i < width * height; i++) {
+  for (let k = 0; k < activeCount; k++) {
+    const i = activeIndices[k];
     const p = i * 4;
     const dx = vec[i * 2] / maxMag;
     const dy = vec[i * 2 + 1] / maxMag;
     data[p] = encodeSignedChannel(dx);
     data[p + 1] = encodeSignedChannel(dy);
-    data[p + 2] = 128;
-    data[p + 3] = 255;
   }
 
   return data;
@@ -213,6 +226,47 @@ export function generateBezelMapDataUrl(
   } catch {
     return '';
   }
+}
+
+let cachedFilterMaps: RenderedPreset[] | null = null;
+
+/**
+ * Returns the cached Liquid Glass preset displacement maps if already generated.
+ */
+export function getCachedBezelFilterMapsIfReady(): RenderedPreset[] | null {
+  return cachedFilterMaps;
+}
+
+/**
+ * Generates and caches PNG displacement maps for all Liquid Glass presets only when
+ * SVG backdrop refraction is supported on the current runtime.
+ */
+export function getCachedBezelFilterMaps(
+  env?: SvgBackdropEnv,
+  generator: (w: number, h: number, r: number, bezel: number, ior?: number) => string = generateBezelMapDataUrl,
+): RenderedPreset[] | null {
+  if (!detectSvgBackdropSupport(env)) {
+    return null;
+  }
+  if (cachedFilterMaps) {
+    return cachedFilterMaps;
+  }
+  const maps = LIQUID_GLASS_PRESETS.map(preset => ({
+    preset,
+    href: generator(preset.width, preset.height, preset.radius, preset.bezel, preset.ior),
+  }));
+  if (maps.every(entry => Boolean(entry.href))) {
+    cachedFilterMaps = maps;
+    return maps;
+  }
+  return null;
+}
+
+/**
+ * Clears the cached bezel filter maps (for deterministic unit testing).
+ */
+export function resetBezelFilterMapCacheForTesting(): void {
+  cachedFilterMaps = null;
 }
 
 /**

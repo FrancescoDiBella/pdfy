@@ -5,6 +5,9 @@ import {
   computeBezelDisplacementField,
   detectSvgBackdropSupport,
   generateBezelMapDataUrl,
+  getCachedBezelFilterMaps,
+  getCachedBezelFilterMapsIfReady,
+  resetBezelFilterMapCacheForTesting,
 } from '../src/utils/liquidGlass.ts';
 
 function pixelAt(data, width, x, y) {
@@ -165,4 +168,48 @@ test('detectSvgBackdropSupport enables Blink/Chromium only and guards non-Chromi
   assert.equal(detectSvgBackdropSupport({ ...base, userAgent: chromeUA, reducedTransparency: true }), false);
   assert.equal(detectSvgBackdropSupport({ ...base, userAgent: chromeUA, forcedColors: true }), false);
   assert.equal(detectSvgBackdropSupport({ ...base, userAgent: chromeUA, supportsBackdropBlur: false }), false);
+});
+
+test('getCachedBezelFilterMaps skips generation when unsupported and caches successful presets', () => {
+  resetBezelFilterMapCacheForTesting();
+  assert.equal(getCachedBezelFilterMapsIfReady(), null);
+
+  let generatorCalls = 0;
+  const fakeGenerator = (w, h) => {
+    generatorCalls += 1;
+    return `data:image/png;base64,${w}x${h}`;
+  };
+
+  // Unsupported environments trigger zero map generation work.
+  const unsupported = getCachedBezelFilterMaps(
+    {
+      supportsBackdropBlur: true,
+      reducedTransparency: true,
+      forcedColors: false,
+      userAgent: 'Mozilla/5.0 AppleWebKit/537.36 Chrome/135.0.0.0 Safari/537.36',
+    },
+    fakeGenerator,
+  );
+  assert.equal(unsupported, null);
+  assert.equal(generatorCalls, 0);
+  assert.equal(getCachedBezelFilterMapsIfReady(), null);
+
+  // Supported Blink environment generates once and caches subsequent lookups.
+  const chromeEnv = {
+    supportsBackdropBlur: true,
+    reducedTransparency: false,
+    forcedColors: false,
+    userAgent: 'Mozilla/5.0 AppleWebKit/537.36 Chrome/135.0.0.0 Safari/537.36',
+  };
+  const first = getCachedBezelFilterMaps(chromeEnv, fakeGenerator);
+  assert.ok(first);
+  assert.equal(first.length, LIQUID_GLASS_PRESETS.length);
+  assert.equal(generatorCalls, LIQUID_GLASS_PRESETS.length);
+
+  const second = getCachedBezelFilterMaps(chromeEnv, fakeGenerator);
+  assert.equal(second, first);
+  assert.equal(generatorCalls, LIQUID_GLASS_PRESETS.length);
+  assert.equal(getCachedBezelFilterMapsIfReady(), first);
+
+  resetBezelFilterMapCacheForTesting();
 });
