@@ -51,6 +51,15 @@ function isPdfCandidate(file: File): boolean {
   return file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
 }
 
+function isImageCandidate(file: File): boolean {
+  return (
+    file.type === 'image/png'
+    || file.type === 'image/jpeg'
+    || file.type === 'image/webp'
+    || /\.(png|jpe?g|webp)$/i.test(file.name)
+  );
+}
+
 function hasDraggedFiles(event: DragEvent): boolean {
   return Array.from(event.dataTransfer?.types ?? []).includes('Files');
 }
@@ -137,6 +146,8 @@ export default function App() {
   const [dropNotice, setDropNotice] = useState<{ severity: 'error' | 'warning' | 'info'; message: string } | null>(null);
   const dragDepthRef = useRef(0);
   const mergeDropHandlerRef = useRef<((files: File[]) => void) | null>(null);
+  const convertDropHandlerRef = useRef<((files: File[]) => void) | null>(null);
+  const pendingConvertDropRef = useRef<File[] | null>(null);
   const current = navItems.find(item => item.mode === viewMode)!;
 
   useEffect(() => {
@@ -163,7 +174,19 @@ export default function App() {
     mergeDropHandlerRef.current = handler;
   }, []);
 
+  const registerConvertDropHandler = useCallback((handler: ((files: File[]) => void) | null) => {
+    convertDropHandlerRef.current = handler;
+    if (handler && pendingConvertDropRef.current) {
+      const queued = pendingConvertDropRef.current;
+      pendingConvertDropRef.current = null;
+      handler(queued);
+    }
+  }, []);
+
   const navigate = useCallback((mode: ViewMode) => {
+    if (mode !== 'convert') {
+      pendingConvertDropRef.current = null;
+    }
     // Each tool owns a stable input snapshot. Navigation must not replace its work.
     setSessions(previous => previous[mode] ? previous : { ...previous, [mode]: { file: mode === 'split' ? null : sharedFile, version: 0 } });
     setViewMode(mode);
@@ -239,6 +262,21 @@ export default function App() {
       const droppedFiles = Array.from(event.dataTransfer?.files ?? []);
       if (!droppedFiles.length) return;
       const pdfFiles = droppedFiles.filter(isPdfCandidate);
+      const imageFiles = droppedFiles.filter(isImageCandidate);
+
+      if (viewModeRef.current === 'convert') {
+        if (!pdfFiles.length && !imageFiles.length) {
+          setDropNotice({ severity: 'warning', message: 'Drop PNG, JPEG, WebP images or a PDF file to use in Convert.' });
+          return;
+        }
+        if (convertDropHandlerRef.current) {
+          convertDropHandlerRef.current(droppedFiles);
+        } else {
+          pendingConvertDropRef.current = droppedFiles;
+        }
+        return;
+      }
+
       if (!pdfFiles.length) {
         setDropNotice({ severity: 'warning', message: 'Drop a PDF file (.pdf) to open it in PDFy.' });
         return;
@@ -259,7 +297,7 @@ export default function App() {
         return;
       }
 
-      const targetMode: HandoffMode = viewModeRef.current === 'convert' || viewModeRef.current === 'merge'
+      const targetMode: HandoffMode = viewModeRef.current === 'merge'
         ? 'view'
         : viewModeRef.current;
       openInToolRef.current(targetMode, accepted[0].file);
@@ -440,7 +478,7 @@ export default function App() {
   const dropTargetMessage = viewMode === 'merge'
     ? 'Drop PDF(s) to add to Merge'
     : viewMode === 'convert'
-      ? 'Drop PDF to open in Read'
+      ? 'Drop images or a PDF to use in Convert'
       : `Drop PDF to open in ${current.label}`;
 
   const navigation = (
@@ -734,7 +772,13 @@ export default function App() {
                 ) : item.mode === 'bookmarks' ? (
                   <PDFBookmarks initialFile={session.file} active={viewMode === 'bookmarks'} onSessionChange={sessionHandlers.bookmarks} onOpenInRead={file => openInTool('view', file)} onOpenInSplit={file => openInTool('split', file)} />
                 ) : item.mode === 'convert' ? (
-                  <PDFConverter initialFile={session.file} active={viewMode === 'convert'} onOpenInPrint={file => openInTool('print', file)} onOpenInEditor={file => openInTool('edit', file)} />
+                  <PDFConverter
+                    initialFile={session.file}
+                    active={viewMode === 'convert'}
+                    onOpenInPrint={file => openInTool('print', file)}
+                    onOpenInEditor={file => openInTool('edit', file)}
+                    onRegisterDropHandler={registerConvertDropHandler}
+                  />
                 ) : item.mode === 'compress' ? (
                   <PDFCompressor initialFile={session.file} active={viewMode === 'compress'} onSessionChange={sessionHandlers.compress} onOpenInPrint={file => openInTool('print', file)} onOpenInOrganizer={file => openInTool('organize', file)} />
                 ) : item.mode === 'merge' ? (

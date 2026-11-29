@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
   Alert,
@@ -79,11 +79,28 @@ function triggerTextDownload(content: string, mimeType: string, filename: string
 export default function PDFTableExtractorTab({
   initialFile,
   active,
+  onRegisterDrop,
 }: {
   initialFile?: File | null;
   active: boolean;
+  onRegisterDrop?: (handler: ((file: File) => void) | null) => void;
 }) {
   const replacement = usePDFSession(preparePdfForTables, initialFile);
+  const openRef = useRef(replacement.open);
+  const readingRef = useRef(replacement.isReading);
+  useEffect(() => {
+    openRef.current = replacement.open;
+    readingRef.current = replacement.isReading;
+  });
+
+  useEffect(() => {
+    if (!onRegisterDrop) return;
+    onRegisterDrop((file: File) => {
+      if (readingRef.current) return;
+      void openRef.current(async () => file);
+    });
+    return () => onRegisterDrop(null);
+  }, [onRegisterDrop]);
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>

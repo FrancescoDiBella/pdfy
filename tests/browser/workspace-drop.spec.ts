@@ -171,3 +171,39 @@ test('PWA launchQueue opens OS-launched PDF files into Read', async ({ page }) =
   await expect(page.getByText('os-opened.pdf', { exact: true })).toBeVisible();
   await expectAccessible(page);
 });
+
+test('global drag-and-drop in Convert routes images to Images to PDF and PDFs to PDF to Images or PDF to Tables', async ({ page }) => {
+  await page.goto('/');
+  await navigate(page, 'Convert');
+
+  const convertTool = page.locator('[data-tool="convert"]');
+  const tinyPng = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+    0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222,
+    0, 0, 0, 12, 73, 68, 65, 84, 8, 215, 99, 248, 207, 192, 0, 0,
+    3, 1, 1, 0, 24, 221, 141, 176, 0, 0, 0, 0, 73, 69, 78, 68,
+    174, 66, 96, 130,
+  ];
+
+  await dispatchDragEnter(page, [{ name: 'scan.png', mimeType: 'image/png', bytes: tinyPng }]);
+  await expect(page.getByTestId('global-pdf-drop-overlay')).toContainText('Drop images or a PDF to use in Convert');
+  await dispatchDropFromSavedDT(page);
+  await expect(convertTool.getByText('Image queue (1)')).toBeVisible();
+  await expect(convertTool.getByText('1. scan.png', { exact: true })).toBeVisible();
+
+  await dispatchDragEnter(page, [{ name: 'notes.txt', mimeType: 'text/plain', bytes: Array.from(Buffer.from('hello')) }]);
+  await dispatchDropFromSavedDT(page);
+  await expect(page.getByRole('alert').filter({ hasText: 'Drop PNG, JPEG, WebP images or a PDF file to use in Convert.' })).toBeVisible();
+
+  await dispatchDragEnter(page, [await pdfFile('convert-source.pdf', 2)]);
+  await dispatchDropFromSavedDT(page);
+  await expect(convertTool.getByRole('tab', { name: 'PDF to Images', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(convertTool.getByRole('heading', { name: 'convert-source.pdf', exact: true })).toBeVisible();
+  await expect(convertTool.getByText('2 source pages · 2 selected to render')).toBeVisible();
+
+  await convertTool.getByRole('tab', { name: 'PDF to Tables', exact: true }).click();
+  await dispatchDragEnter(page, [await pdfFile('tables-source.pdf', 1)]);
+  await dispatchDropFromSavedDT(page);
+  await expect(convertTool.getByRole('heading', { name: 'tables-source.pdf', exact: true })).toBeVisible();
+  await expectAccessible(page);
+});
